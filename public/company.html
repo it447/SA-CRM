@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Company — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading">
+            <h1 id="company-name">Company</h1>
+            <div class="orange-bar"></div>
+          </div>
+          <div class="row" style="flex:0;gap:0.6rem">
+            <button class="btn secondary" id="edit-btn">Edit</button>
+            <button class="btn danger" id="archive-btn">Archive</button>
+          </div>
+        </div>
+
+        <div class="detail-layout">
+          <div>
+            <div class="card" id="detail-fields"></div>
+            <div class="card" style="margin-top:1.5rem">
+              <h2>Contacts</h2>
+              <div id="company-contacts"></div>
+              <div class="empty" id="contacts-empty" style="display:none">No contacts linked to this company yet.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Activity</h2>
+            <div class="row" style="gap:0.5rem;margin-bottom:1rem">
+              <button class="btn small secondary" data-type="note">+ Note</button>
+              <button class="btn small secondary" data-type="task">+ Task</button>
+              <button class="btn small secondary" data-type="call">+ Log a call</button>
+            </div>
+            <div id="activity-form-slot"></div>
+            <div id="timeline"></div>
+            <div class="empty" id="timeline-empty" style="display:none">No activity yet.</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const companyId = new URLSearchParams(window.location.search).get("id");
+    let company = null;
+    let propDefs = [];
+
+    function fieldRow(label, value, empty) {
+      const isEmpty = value == null || value === "";
+      return `<div class="detail-field"><div class="k">${escapeHtml(label)}</div><div class="v ${isEmpty ? "empty-value" : ""}">${isEmpty ? (empty || "—") : escapeHtml(String(value))}</div></div>`;
+    }
+
+    function renderDetail() {
+      document.getElementById("company-name").textContent = company.name;
+      const custom = company.custom_properties || {};
+      let html = "";
+      html += fieldRow("Domain", company.domain);
+      html += fieldRow("Created", fmtDate(company.created_at));
+      html += fieldRow("Updated", fmtDate(company.updated_at));
+      if (propDefs.length) {
+        html += `<h2 style="margin-top:1.5rem;font-size:0.95rem">Custom properties</h2>`;
+        propDefs.forEach((def) => {
+          html += fieldRow(def.field_label, custom[def.field_key]);
+        });
+      }
+      document.getElementById("detail-fields").innerHTML = html;
+    }
+
+    async function renderContacts() {
+      const res = await api("/api/contacts/list");
+      const linked = res.contacts.filter((c) => c.company_id === companyId);
+      document.getElementById("contacts-empty").style.display = linked.length ? "none" : "block";
+      document.getElementById("company-contacts").innerHTML = linked
+        .map((c) => `<div style="padding:0.4rem 0"><a href="/contact.html?id=${c.id}">${escapeHtml(fullName(c, "firstname", "lastname"))}</a> <span class="muted">${escapeHtml(c.email)}</span></div>`)
+        .join("");
+    }
+
+    function renderTimeline(activities) {
+      const el = document.getElementById("timeline");
+      document.getElementById("timeline-empty").style.display = activities.length ? "none" : "block";
+      el.innerHTML = activities
+        .map((a) => {
+          const label = { note: "Note", task: "Task", call: "Call", email: "Email" }[a.activity_type] || a.activity_type;
+          const doneBadge = a.activity_type === "task"
+            ? (a.completed_at ? `<span class="badge active">Done</span>` : `<button class="btn small secondary" data-complete="${a.id}">Mark done</button>`)
+            : "";
+          return `<div class="timeline-item type-${a.activity_type}">
+            <div class="timeline-meta">${label} · ${escapeHtml(a.created_by_name || "")} · ${fmtDate(a.created_at)} ${a.due_at ? `· due ${fmtDateOnly(a.due_at)}` : ""} ${doneBadge}</div>
+            <div class="timeline-body">${escapeHtml(a.body || "")}</div>
+          </div>`;
+        })
+        .join("");
+      el.querySelectorAll("[data-complete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api("/api/activities/complete", { method: "POST", body: { id: btn.getAttribute("data-complete") } });
+          await loadTimeline();
+        });
+      });
+    }
+
+    async function loadTimeline() {
+      const res = await api(`/api/activities/list?object_type=company&object_id=${companyId}`);
+      renderTimeline(res.activities);
+    }
+
+    function showActivityForm(type) {
+      const slot = document.getElementById("activity-form-slot");
+      const labels = { note: "Add a note", task: "Add a task", call: "Log a call" };
+      slot.innerHTML = `
+        <form id="activity-form" class="card" style="margin-bottom:1rem">
+          <div class="field"><label>${labels[type]}</label><textarea name="body"></textarea></div>
+          ${type === "task" ? `<div class="field"><label>Due date</label><input type="date" name="due_at"></div>` : ""}
+          <div class="row" style="gap:0.5rem">
+            <button class="btn" type="submit">Save</button>
+            <button class="btn secondary" type="button" id="cancel-activity">Cancel</button>
+          </div>
+        </form>`;
+      slot.querySelector("#cancel-activity").addEventListener("click", () => (slot.innerHTML = ""));
+      slot.querySelector("#activity-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await api("/api/activities/create", {
+          method: "POST",
+          body: {
+            object_type: "company",
+            object_id: companyId,
+            activity_type: type,
+            body: fd.get("body"),
+            due_at: fd.get("due_at") || null,
+          },
+        });
+        slot.innerHTML = "";
+        await loadTimeline();
+      });
+    }
+
+    function openEditModal() {
+      const custom = company.custom_properties || {};
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Edit company</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="edit-form">
+          <div class="field"><label>Name *</label><input name="name" value="${escapeHtml(company.name)}" required></div>
+          <div class="field"><label>Domain</label><input name="domain" value="${escapeHtml(company.domain || "")}"></div>
+          ${renderCustomPropsFields(propDefs, custom)}
+          <button class="btn" type="submit" style="width:100%">Save</button>
+          <div class="error" id="edit-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#edit-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#edit-error");
+        try {
+          await api("/api/companies/update", {
+            method: "POST",
+            body: {
+              id: companyId,
+              name: fd.get("name"),
+              domain: fd.get("domain"),
+              custom_properties: collectCustomPropsFromForm(propDefs, form),
+            },
+          });
+          closeModal();
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function load() {
+      await renderNav("/companies.html");
+      const [companyRes, propsRes] = await Promise.all([
+        api(`/api/companies/get?id=${companyId}`),
+        api("/api/properties/list?object_type=company"),
+      ]);
+      company = companyRes.company;
+      propDefs = propsRes.properties;
+      renderDetail();
+      await Promise.all([renderContacts(), loadTimeline()]);
+    }
+
+    document.getElementById("edit-btn").addEventListener("click", openEditModal);
+    document.getElementById("archive-btn").addEventListener("click", async () => {
+      if (!confirm("Archive this company? It will be hidden from lists but its history is kept.")) return;
+      await api("/api/companies/archive", { method: "POST", body: { id: companyId } });
+      window.location.href = "/companies.html";
+    });
+    document.querySelectorAll("[data-type]").forEach((btn) => {
+      btn.addEventListener("click", () => showActivityForm(btn.getAttribute("data-type")));
+    });
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") console.error(err);
+    });
+  </script>
+</body>
+</html>

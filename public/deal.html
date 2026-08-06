@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deal — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading">
+            <h1 id="deal-name">Deal</h1>
+            <div class="orange-bar"></div>
+          </div>
+          <div class="row" style="flex:0;gap:0.6rem">
+            <button class="btn secondary" id="edit-btn">Edit</button>
+            <button class="btn danger" id="archive-btn">Archive</button>
+          </div>
+        </div>
+
+        <div class="detail-layout">
+          <div class="card" id="detail-fields"></div>
+
+          <div class="card">
+            <h2>Activity</h2>
+            <div class="row" style="gap:0.5rem;margin-bottom:1rem">
+              <button class="btn small secondary" data-type="note">+ Note</button>
+              <button class="btn small secondary" data-type="task">+ Task</button>
+              <button class="btn small secondary" data-type="call">+ Log a call</button>
+            </div>
+            <div id="activity-form-slot"></div>
+            <div id="timeline"></div>
+            <div class="empty" id="timeline-empty" style="display:none">No activity yet.</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const dealId = new URLSearchParams(window.location.search).get("id");
+    let deal = null;
+    let propDefs = [];
+    let companies = [];
+    let contacts = [];
+
+    function fieldRow(label, value, empty) {
+      const isEmpty = value == null || value === "";
+      return `<div class="detail-field"><div class="k">${escapeHtml(label)}</div><div class="v ${isEmpty ? "empty-value" : ""}">${isEmpty ? (empty || "—") : escapeHtml(String(value))}</div></div>`;
+    }
+
+    function renderDetail() {
+      document.getElementById("deal-name").textContent = deal.name;
+      const custom = deal.custom_properties || {};
+      let html = "";
+      html += fieldRow("Stage", deal.stage_name);
+      html += fieldRow("Amount", deal.amount != null ? fmtMoney(deal.amount) : null);
+      html += fieldRow("Close date", deal.close_date ? fmtDateOnly(deal.close_date) : null);
+      html += `<div class="detail-field"><div class="k">Company</div><div class="v">${
+        deal.company_id ? `<a href="/company.html?id=${deal.company_id}">${escapeHtml(deal.company_name)}</a>` : `<span class="empty-value">—</span>`
+      }</div></div>`;
+      html += `<div class="detail-field"><div class="k">Primary contact</div><div class="v">${
+        deal.primary_contact_id ? `<a href="/contact.html?id=${deal.primary_contact_id}">${escapeHtml(deal.contact_firstname || "")} ${escapeHtml(deal.contact_lastname || "")}</a>` : `<span class="empty-value">—</span>`
+      }</div></div>`;
+      html += fieldRow("Created", fmtDate(deal.created_at));
+      html += fieldRow("Updated", fmtDate(deal.updated_at));
+      if (propDefs.length) {
+        html += `<h2 style="margin-top:1.5rem;font-size:0.95rem">Custom properties</h2>`;
+        propDefs.forEach((def) => {
+          html += fieldRow(def.field_label, custom[def.field_key]);
+        });
+      }
+      document.getElementById("detail-fields").innerHTML = html;
+    }
+
+    function renderTimeline(activities) {
+      const el = document.getElementById("timeline");
+      document.getElementById("timeline-empty").style.display = activities.length ? "none" : "block";
+      el.innerHTML = activities
+        .map((a) => {
+          const label = { note: "Note", task: "Task", call: "Call", email: "Email" }[a.activity_type] || a.activity_type;
+          const doneBadge = a.activity_type === "task"
+            ? (a.completed_at ? `<span class="badge active">Done</span>` : `<button class="btn small secondary" data-complete="${a.id}">Mark done</button>`)
+            : "";
+          return `<div class="timeline-item type-${a.activity_type}">
+            <div class="timeline-meta">${label} · ${escapeHtml(a.created_by_name || "")} · ${fmtDate(a.created_at)} ${a.due_at ? `· due ${fmtDateOnly(a.due_at)}` : ""} ${doneBadge}</div>
+            <div class="timeline-body">${escapeHtml(a.body || "")}</div>
+          </div>`;
+        })
+        .join("");
+      el.querySelectorAll("[data-complete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api("/api/activities/complete", { method: "POST", body: { id: btn.getAttribute("data-complete") } });
+          await loadTimeline();
+        });
+      });
+    }
+
+    async function loadTimeline() {
+      const res = await api(`/api/activities/list?object_type=deal&object_id=${dealId}`);
+      renderTimeline(res.activities);
+    }
+
+    function showActivityForm(type) {
+      const slot = document.getElementById("activity-form-slot");
+      const labels = { note: "Add a note", task: "Add a task", call: "Log a call" };
+      slot.innerHTML = `
+        <form id="activity-form" class="card" style="margin-bottom:1rem">
+          <div class="field"><label>${labels[type]}</label><textarea name="body"></textarea></div>
+          ${type === "task" ? `<div class="field"><label>Due date</label><input type="date" name="due_at"></div>` : ""}
+          <div class="row" style="gap:0.5rem">
+            <button class="btn" type="submit">Save</button>
+            <button class="btn secondary" type="button" id="cancel-activity">Cancel</button>
+          </div>
+        </form>`;
+      slot.querySelector("#cancel-activity").addEventListener("click", () => (slot.innerHTML = ""));
+      slot.querySelector("#activity-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await api("/api/activities/create", {
+          method: "POST",
+          body: {
+            object_type: "deal",
+            object_id: dealId,
+            activity_type: type,
+            body: fd.get("body"),
+            due_at: fd.get("due_at") || null,
+          },
+        });
+        slot.innerHTML = "";
+        await loadTimeline();
+      });
+    }
+
+    function openEditModal() {
+      const custom = deal.custom_properties || {};
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Edit deal</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="edit-form">
+          <div class="field"><label>Name *</label><input name="name" value="${escapeHtml(deal.name)}" required></div>
+          <div class="row">
+            <div class="field"><label>Amount</label><input name="amount" type="number" step="0.01" value="${deal.amount != null ? deal.amount : ""}"></div>
+            <div class="field"><label>Close date</label><input name="close_date" type="date" value="${deal.close_date || ""}"></div>
+          </div>
+          <div class="field">
+            <label>Company</label>
+            <select name="company_id"><option value="">None</option>${companies.map((c) => `<option value="${c.id}" ${c.id === deal.company_id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</select>
+          </div>
+          <div class="field">
+            <label>Primary contact</label>
+            <select name="primary_contact_id"><option value="">None</option>${contacts.map((c) => `<option value="${c.id}" ${c.id === deal.primary_contact_id ? "selected" : ""}>${escapeHtml(fullName(c, "firstname", "lastname"))}</option>`).join("")}</select>
+          </div>
+          ${renderCustomPropsFields(propDefs, custom)}
+          <button class="btn" type="submit" style="width:100%">Save</button>
+          <div class="error" id="edit-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#edit-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#edit-error");
+        try {
+          await api("/api/deals/update", {
+            method: "POST",
+            body: {
+              id: dealId,
+              name: fd.get("name"),
+              amount: fd.get("amount") || null,
+              close_date: fd.get("close_date") || null,
+              company_id: fd.get("company_id") || null,
+              primary_contact_id: fd.get("primary_contact_id") || null,
+              custom_properties: collectCustomPropsFromForm(propDefs, form),
+            },
+          });
+          closeModal();
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function load() {
+      await renderNav("/deals.html");
+      const [dealRes, propsRes, companiesRes, contactsRes] = await Promise.all([
+        api(`/api/deals/get?id=${dealId}`),
+        api("/api/properties/list?object_type=deal"),
+        api("/api/companies/list"),
+        api("/api/contacts/list"),
+      ]);
+      deal = dealRes.deal;
+      propDefs = propsRes.properties;
+      companies = companiesRes.companies;
+      contacts = contactsRes.contacts;
+      renderDetail();
+      await loadTimeline();
+    }
+
+    document.getElementById("edit-btn").addEventListener("click", openEditModal);
+    document.getElementById("archive-btn").addEventListener("click", async () => {
+      if (!confirm("Archive this deal? It will be hidden from the pipeline but its history is kept.")) return;
+      await api("/api/deals/archive", { method: "POST", body: { id: dealId } });
+      window.location.href = "/deals.html";
+    });
+    document.querySelectorAll("[data-type]").forEach((btn) => {
+      btn.addEventListener("click", () => showActivityForm(btn.getAttribute("data-type")));
+    });
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") console.error(err);
+    });
+  </script>
+</body>
+</html>
