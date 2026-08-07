@@ -31,6 +31,11 @@
               <div id="company-contacts"></div>
               <div class="empty" id="contacts-empty" style="display:none">No contacts linked to this company yet.</div>
             </div>
+            <div class="card" style="margin-top:1.5rem">
+              <h2>Deals</h2>
+              <div id="company-deals"></div>
+              <div class="empty" id="deals-empty" style="display:none">No deals associated with this company yet.</div>
+            </div>
           </div>
 
           <div class="card">
@@ -64,6 +69,7 @@
       document.getElementById("company-name").textContent = company.name;
       const custom = company.custom_properties || {};
       let html = "";
+      html += fieldRow("Record ID", company.record_id != null ? `#${company.record_id}` : null);
       html += fieldRow("Domain", company.domain);
       html += fieldRow("Created", fmtDate(company.created_at));
       html += fieldRow("Updated", fmtDate(company.updated_at));
@@ -82,6 +88,23 @@
       document.getElementById("contacts-empty").style.display = linked.length ? "none" : "block";
       document.getElementById("company-contacts").innerHTML = linked
         .map((c) => `<div style="padding:0.4rem 0"><a href="/contact.html?id=${c.id}">${escapeHtml(fullName(c, "firstname", "lastname"))}</a> <span class="muted">${escapeHtml(c.email)}</span></div>`)
+        .join("");
+    }
+
+    async function renderDeals() {
+      const res = await api("/api/deals/list");
+      const linked = res.deals.filter((d) => d.company_id === companyId);
+      document.getElementById("deals-empty").style.display = linked.length ? "none" : "block";
+      document.getElementById("company-deals").innerHTML = linked
+        .map(
+          (d) => `
+        <div style="padding:0.5rem 0">
+          <a href="/deal.html?id=${d.id}">${escapeHtml(d.name)}</a>
+          <div class="muted" style="font-size:0.82rem;margin-top:0.15rem">
+            ${escapeHtml(d.pipeline_name || "")} · ${escapeHtml(d.stage_name || "")}${d.owner_name ? ` · Owner: ${escapeHtml(d.owner_name)}` : ""}${d.amount != null ? ` · ${fmtMoney(d.amount)}` : ""}
+          </div>
+        </div>`
+        )
         .join("");
     }
 
@@ -189,7 +212,7 @@
       company = companyRes.company;
       propDefs = propsRes.properties;
       renderDetail();
-      await Promise.all([renderContacts(), loadTimeline()]);
+      await Promise.all([renderContacts(), renderDeals(), loadTimeline()]);
     }
 
     document.getElementById("edit-btn").addEventListener("click", openEditModal);

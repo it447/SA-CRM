@@ -37,6 +37,7 @@ ROUTES = {
     ("POST", "/api/contacts/create"): contacts.create,
     ("POST", "/api/contacts/update"): contacts.update,
     ("POST", "/api/contacts/archive"): contacts.archive,
+    ("POST", "/api/contacts/import"): contacts.import_csv,
 
     ("GET", "/api/deals/list"): deals.list_deals,
     ("GET", "/api/deals/get"): deals.get,
@@ -46,6 +47,10 @@ ROUTES = {
     ("POST", "/api/deals/archive"): deals.archive,
 
     ("GET", "/api/pipelines/list"): pipelines.list_pipelines,
+    ("POST", "/api/pipelines/create"): pipelines.create_pipeline,
+    ("POST", "/api/pipeline_stages/create"): pipelines.create_stage,
+    ("POST", "/api/pipeline_stages/update"): pipelines.update_stage,
+    ("POST", "/api/pipeline_stages/archive"): pipelines.archive_stage,
 
     ("GET", "/api/properties/list"): properties.list_properties,
     ("POST", "/api/properties/create"): properties.create,

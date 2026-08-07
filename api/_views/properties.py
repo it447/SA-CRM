@@ -1,5 +1,5 @@
 from _lib.auth import require_auth
-from _lib.models import create_property_definition, list_property_definitions
+from _lib.models import create_property_definition, get_property_definition, list_property_definitions
 
 VALID_OBJECT_TYPES = ("contact", "company", "deal")
 VALID_FIELD_TYPES = ("text", "number", "date", "dropdown", "boolean")
@@ -32,6 +32,9 @@ def create(self):
         return
     if field_type == "dropdown" and not body.get("dropdown_options"):
         self._send_json(400, {"error": "dropdown_options is required for field_type=dropdown"})
+        return
+    if get_property_definition(object_type, field_key):
+        self._send_json(409, {"error": "A property with that name already exists for this object type."})
         return
 
     prop = create_property_definition(

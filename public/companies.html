@@ -25,6 +25,7 @@
           <table id="companies-table">
             <thead>
               <tr>
+                <th data-sort="record_id">ID</th>
                 <th data-sort="name">Name</th>
                 <th data-sort="domain">Domain</th>
                 <th data-sort="created_at">Created</th>
@@ -60,6 +61,7 @@
         const tr = document.createElement("tr");
         tr.setAttribute("data-clickable", "");
         tr.innerHTML = `
+          <td class="muted">#${c.record_id}</td>
           <td>${escapeHtml(c.name)}</td>
           <td>${escapeHtml(c.domain || "")}</td>
           <td>${fmtDateOnly(c.created_at)}</td>`;

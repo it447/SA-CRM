@@ -41,7 +41,8 @@ api/
     auth.py          login / logout / status / accept_invite
     users.py         admin: list / invite / set_active / set_role
     contacts.py       companies.py       deals.py    CRUD for each object type
-    pipelines.py     list pipelines + their stages
+                     + contacts.import_csv (bulk upsert)
+    pipelines.py     pipelines/stages: list, create, rename, archive
     properties.py    property_definitions CRUD (custom fields)
     activities.py    notes / tasks / calls timeline, linked to any object
     dashboard.py     summary stats for the dashboard page
@@ -49,6 +50,7 @@ public/              static vanilla JS/HTML/CSS frontend, same shell as the Sequ
 migrations/
   001_init.sql       full schema (Phase 1 tables + Phase 2-6 tables, empty/unused)
   002_seed.sql       default pipeline + stages
+  003_owner_and_record_ids.sql   deals.owner_id; record_id on contacts/companies/deals
 ```
 
 ## Auth: real multi-user, not a shared password
@@ -65,9 +67,12 @@ created or edited what. This tool has:
   (`SESSION_TTL_SECONDS`, default 12h) is refreshed on every authenticated request.
 - `created_by` / `updated_by` on every contact, company, deal, and activity, so it's
   always possible to see who touched what.
-- Admin-only user management (`/users.html`): invite, deactivate/reactivate, change
-  role. Deactivating a user blocks login but keeps their historical `created_by` /
-  `updated_by` references intact - never deleted.
+- Admin-only user management (`/settings.html`, Users tab): invite, deactivate/
+  reactivate, change role. Deactivating a user blocks login but keeps their
+  historical `created_by` / `updated_by` references intact - never deleted.
+  `GET /api/users/list` itself is open to any authenticated user (not just admins) -
+  the deal-owner picker needs the team roster too; the mutating endpoints
+  (invite/set_active/set_role) stay admin-only.
 - New users are invited by an admin and emailed a one-time signup link (via Resend -
   see SETUP_GUIDE.md). If email isn't configured, the invite link is still shown to
   the admin to relay manually, so inviting people works even before Resend is set up.
@@ -114,28 +119,68 @@ object_id, property_key, value) table, or a `jsonb` column directly on each obje
 table. This uses the `jsonb` column - simpler joins, and Postgres's `jsonb` querying
 is more than enough for this scale. `property_definitions` is the schema registry:
 one row per custom field (object type, key, label, type, dropdown options if
-applicable), and the UI reads it to render the right input type in the
-add/edit forms and detail pages.
+applicable). Any authenticated user (not just admins) can add one from
+**Settings > Properties** - the field key is auto-derived from the label
+(`slugify()` in `public/js/api.js`), and the UI reads the registry to render the
+right input type everywhere that object type's add/edit forms and detail pages show up.
 
 ### Pipelines
 
 `migrations/002_seed.sql` creates one default pipeline ("Sales Pipeline") with six
-stages (New → Qualified → Proposal → Negotiation → Won/Lost). Multiple pipelines are
-supported by the schema and the kanban board's pipeline switcher, but Phase 1 doesn't
-ship a pipeline/stage editor UI - stages are managed via SQL for now.
+stages (New → Qualified → Proposal → Negotiation → Won/Lost). Additional pipelines can
+be created from **Settings > Pipelines** (or the "Manage pipelines" link on the Deals
+page) - a new one is seeded with the same six default stages, then stages can be
+renamed, marked won/lost, or archived from there too. Archiving a stage that still has
+non-archived deals in it is refused (`archive_pipeline_stage` in `models.py`) rather
+than silently orphaning those deals off the kanban board.
+
+### Deal ownership and record IDs
+
+`deals.owner_id` is the assigned salesperson, separate from `created_by` (who happened
+to create the record) - defaults to the creator, reassignable from the deal's edit
+form. Contacts, companies, and deals also each have a `record_id` (`bigserial`,
+independent per table) alongside their `uuid` primary key, shown as "#N" on list/detail
+pages - a short human-referenceable number, HubSpot-style, without disturbing the uuid
+every foreign key and URL already uses.
+
+### Contact → company auto-linking
+
+Creating a contact (manually or via CSV import) resolves its company by email domain:
+if a company with that domain already exists, the contact links to it; if not, a new
+company is auto-created named after the domain (e.g. `acme.com`) rather than left
+unlinked - including consumer domains (gmail.com etc.), per explicit product decision,
+no exclusion list. CSV import additionally accepts a `company_domain` column when the
+desired company doesn't match the contact's own email domain.
+
+### CSV import
+
+`POST /api/contacts/import` (`public/contacts.html`'s "Import CSV" button) is an
+upsert, not a strict create: a row whose email already exists updates that contact
+rather than erroring, since a HubSpot migration is expected to re-run overlapping
+exports. Parsing happens client-side (`parseCsv()` in `public/js/api.js`, a small
+RFC4180-ish parser - no library, consistent with the no-build-step frontend) so the
+backend only ever sees already-parsed JSON rows. Capped at 1000 rows per call
+(`MAX_IMPORT_ROWS` in `_views/contacts.py`) to stay well inside Vercel's serverless
+function duration limit.
 
 ## Phase 1 feature list
 
 - Contacts, companies, deals, pipelines/stages, and custom properties (contacts,
-  companies, and deals can each have their own custom fields).
+  companies, and deals can each have their own custom fields, added from
+  Settings > Properties).
 - Contact and company detail pages with an activity timeline (notes, tasks with due
   dates and a "mark done" action, and a manual "log a call" entry - no telephony
-  integration, just a text box, per the build spec).
-- Deal detail pages with the same timeline.
-- Deal pipeline view: kanban board, native HTML5 drag-and-drop between stages.
+  integration, just a text box, per the build spec) and a card of associated deals
+  (name, pipeline, stage, owner, amount).
+- Deal detail pages with the same timeline, plus an owner and record ID.
+- Deal pipeline view: kanban board, native HTML5 drag-and-drop between stages;
+  create additional pipelines and manage their stages from Settings > Pipelines.
 - List/table views for contacts, companies with search and sortable columns
-  (click a column header to sort, click again to reverse).
-- Login, sessions, admin-only user management, two roles (`admin`, `member`).
+  (click a column header to sort, click again to reverse), including a record ID.
+- CSV import for contacts (upsert on email, with company auto-link/create).
+- Login, sessions, two roles (`admin`, `member`); admin-only user management plus
+  properties/pipelines management open to any authenticated user, all under
+  `/settings.html`.
 
 ## Deliberately not built (Phase 1)
 
@@ -146,8 +191,6 @@ ship a pipeline/stage editor UI - stages are managed via SQL for now.
 - **Open/click tracking on emails** - not applicable yet (Phase 3), but the intent
   carries over from the Sequencer: plain text, no tracking pixels, better
   deliverability. Email reporting will be sent/replied/bounced, not opens.
-- **Pipeline/stage editor UI** - stages exist and are fully functional (the kanban
-  board reads them dynamically), but adding/reordering them is SQL-only for now.
 - **Self-service password reset** - only invite-based onboarding exists. A locked-out
   user needs an admin to look into it directly (there's no forgot-password flow yet).
 
@@ -166,7 +209,7 @@ See `SETUP_GUIDE.md` for a plain step-by-step walkthrough. Short version:
 4. Set the environment variables in `.env.example`.
 5. `vercel deploy`.
 6. Log in once with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` to create the
-   first admin account, then invite everyone else from `/users.html`.
+   first admin account, then invite everyone else from `/settings.html`.
 
 ## Local development
 

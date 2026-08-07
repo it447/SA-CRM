@@ -108,25 +108,39 @@ paste it into a Slack DM yourself.
 2. Log in with the `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` you set in
    Step 5. This creates your admin account automatically - it only works this one
    time, so don't lose those values before your first login.
-3. Go to the **Users** page (left sidebar) → **Invite user** → enter their name,
-   email, and whether they should be an Admin or a regular Member.
+3. Go to **Settings** (left sidebar) → **Users** tab → **Invite user** → enter their
+   name, email, and whether they should be an Admin or a regular Member.
 4. If Resend is set up, they'll get an email with a link to set their password. If
    not, you'll see the invite link on screen - copy it and send it to them yourself
    (Slack, text, whatever's easiest).
 
-From here, everyone logs in with their own email and password. Admins can see the
-Users page and manage the team; regular Members can't.
+From here, everyone logs in with their own email and password. Only admins see the
+Users tab in Settings and can manage the team; regular Members can't.
 
 ---
 
 ## Adding custom fields
 
-You don't need a developer for this part. From the Contacts or Companies page, when
-you add or edit a record, any custom fields already defined will show up in the
-form automatically. To add a new one for the first time, ask whoever manages the
-deployment to add it via the `/api/properties/create` endpoint (a one-time step per
-field) - a simple form for this directly in the app is planned but not built yet in
-Phase 1.
+You don't need a developer for this part. Go to **Settings → Properties → Add
+property**, pick which kind of record it's for (Contact/Company/Deal), give it a
+label and a type, and it shows up automatically the next time anyone adds or edits
+that kind of record - no code, and any team member can add one, not just admins.
+
+## Adding pipelines or changing stages
+
+Also in **Settings → Pipelines** (or the "Manage pipelines" link on the Deals page):
+**Add pipeline** creates a new one seeded with the same default stages, which you can
+then rename, mark as Won/Lost, or archive. A stage that still has deals in it can't be
+archived until those deals are moved or archived first, so nothing silently disappears
+from the board.
+
+## Importing contacts from a CSV
+
+On the **Contacts** page, click **Import CSV**. Expected columns: `email` (required),
+`firstname`, `lastname`, `phone`, `company_domain`, `source` - plus any column whose
+name matches a custom property you've already added. If a row's email matches an
+existing contact, that contact is updated instead of a duplicate being created, so
+it's safe to re-import the same export more than once.
 
 ---
 

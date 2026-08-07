@@ -49,6 +49,7 @@
     let propDefs = [];
     let companies = [];
     let contacts = [];
+    let users = [];
 
     function fieldRow(label, value, empty) {
       const isEmpty = value == null || value === "";
@@ -59,7 +60,10 @@
       document.getElementById("deal-name").textContent = deal.name;
       const custom = deal.custom_properties || {};
       let html = "";
+      html += fieldRow("Record ID", deal.record_id != null ? `#${deal.record_id}` : null);
+      html += fieldRow("Pipeline", deal.pipeline_name);
       html += fieldRow("Stage", deal.stage_name);
+      html += fieldRow("Owner", deal.owner_name);
       html += fieldRow("Amount", deal.amount != null ? fmtMoney(deal.amount) : null);
       html += fieldRow("Close date", deal.close_date ? fmtDateOnly(deal.close_date) : null);
       html += `<div class="detail-field"><div class="k">Company</div><div class="v">${
@@ -156,6 +160,10 @@
             <label>Primary contact</label>
             <select name="primary_contact_id"><option value="">None</option>${contacts.map((c) => `<option value="${c.id}" ${c.id === deal.primary_contact_id ? "selected" : ""}>${escapeHtml(fullName(c, "firstname", "lastname"))}</option>`).join("")}</select>
           </div>
+          <div class="field">
+            <label>Owner</label>
+            <select name="owner_id">${users.map((u) => `<option value="${u.id}" ${u.id === deal.owner_id ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}</select>
+          </div>
           ${renderCustomPropsFields(propDefs, custom)}
           <button class="btn" type="submit" style="width:100%">Save</button>
           <div class="error" id="edit-error" style="display:none"></div>
@@ -176,6 +184,7 @@
               close_date: fd.get("close_date") || null,
               company_id: fd.get("company_id") || null,
               primary_contact_id: fd.get("primary_contact_id") || null,
+              owner_id: fd.get("owner_id") || null,
               custom_properties: collectCustomPropsFromForm(propDefs, form),
             },
           });
@@ -190,16 +199,18 @@
 
     async function load() {
       await renderNav("/deals.html");
-      const [dealRes, propsRes, companiesRes, contactsRes] = await Promise.all([
+      const [dealRes, propsRes, companiesRes, contactsRes, usersRes] = await Promise.all([
         api(`/api/deals/get?id=${dealId}`),
         api("/api/properties/list?object_type=deal"),
         api("/api/companies/list"),
         api("/api/contacts/list"),
+        api("/api/users/list"),
       ]);
       deal = dealRes.deal;
       propDefs = propsRes.properties;
       companies = companiesRes.companies;
       contacts = contactsRes.contacts;
+      users = usersRes.users;
       renderDetail();
       await loadTimeline();
     }

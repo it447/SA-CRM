@@ -16,6 +16,7 @@
           <div class="heading"><h1>Deals</h1><div class="orange-bar"></div></div>
           <div class="row" style="flex:0;gap:0.6rem">
             <select id="pipeline-select" style="width:auto"></select>
+            <a class="btn secondary" href="/settings.html#pipelines">Manage pipelines</a>
             <button class="btn" id="add-btn">+ Add deal</button>
           </div>
         </div>
@@ -27,7 +28,7 @@
 
   <script src="/js/api.js"></script>
   <script>
-    const state = { pipelines: [], deals: [], companies: [], contacts: [], propDefs: [], pipelineId: null };
+    const state = { pipelines: [], deals: [], companies: [], contacts: [], users: [], propDefs: [], pipelineId: null };
 
     function currentPipeline() {
       return state.pipelines.find((p) => p.id === state.pipelineId);
@@ -63,6 +64,7 @@
                     <div class="deal-name">${escapeHtml(d.name)}</div>
                     ${d.amount != null ? `<div class="deal-amount">${fmtMoney(d.amount)}</div>` : ""}
                     ${d.company_name ? `<div class="deal-company">${escapeHtml(d.company_name)}</div>` : ""}
+                    ${d.owner_name ? `<div class="deal-company">Owner: ${escapeHtml(d.owner_name)}</div>` : ""}
                   </div>`
                   )
                   .join("")}
@@ -134,6 +136,10 @@
             <label>Primary contact</label>
             <select name="primary_contact_id"><option value="">None</option>${state.contacts.map((c) => `<option value="${c.id}">${escapeHtml(fullName(c, "firstname", "lastname"))}</option>`).join("")}</select>
           </div>
+          <div class="field">
+            <label>Owner</label>
+            <select name="owner_id">${state.users.map((u) => `<option value="${u.id}" ${CURRENT_USER && u.id === CURRENT_USER.user_id ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}</select>
+          </div>
           ${renderCustomPropsFields(state.propDefs, {})}
           <button class="btn" type="submit" style="width:100%">Add deal</button>
           <div class="error" id="add-error" style="display:none"></div>
@@ -155,6 +161,7 @@
               stage_id: fd.get("stage_id"),
               company_id: fd.get("company_id") || null,
               primary_contact_id: fd.get("primary_contact_id") || null,
+              owner_id: fd.get("owner_id") || null,
               custom_properties: collectCustomPropsFromForm(state.propDefs, form),
             },
           });
@@ -175,17 +182,19 @@
 
     async function load() {
       await renderNav("/deals.html");
-      const [pipelinesRes, dealsRes, companiesRes, contactsRes, propsRes] = await Promise.all([
+      const [pipelinesRes, dealsRes, companiesRes, contactsRes, usersRes, propsRes] = await Promise.all([
         api("/api/pipelines/list"),
         api("/api/deals/list"),
         api("/api/companies/list"),
         api("/api/contacts/list"),
+        api("/api/users/list"),
         api("/api/properties/list?object_type=deal"),
       ]);
       state.pipelines = pipelinesRes.pipelines;
       state.deals = dealsRes.deals;
       state.companies = companiesRes.companies;
       state.contacts = contactsRes.contacts;
+      state.users = usersRes.users;
       state.propDefs = propsRes.properties;
       state.pipelineId = (state.pipelines.find((p) => p.is_default) || state.pipelines[0] || {}).id;
 

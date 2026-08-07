@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Settings</h1><div class="orange-bar"></div></div>
+        </div>
+
+        <div class="timeline-tabs" id="tabs"></div>
+
+        <div id="panel-users" style="display:none">
+          <div class="page-header"><div></div><button class="btn" id="invite-btn">+ Invite user</button></div>
+          <div class="card">
+            <table id="users-table">
+              <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last login</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="panel-properties" style="display:none">
+          <div class="page-header"><div></div><button class="btn" id="add-property-btn">+ Add property</button></div>
+          <div id="properties-groups"></div>
+        </div>
+
+        <div id="panel-pipelines" style="display:none">
+          <div class="page-header"><div></div><button class="btn" id="add-pipeline-btn">+ Add pipeline</button></div>
+          <div id="pipelines-list"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    let me = null;
+    let users = [];
+    let properties = [];
+    let pipelines = [];
+    const OBJECT_TYPE_LABELS = { contact: "Contact properties", company: "Company properties", deal: "Deal properties" };
+
+    // ------------------------------------------------------------- tabs
+
+    function availableTabs() {
+      const tabs = [
+        ["properties", "Properties"],
+        ["pipelines", "Pipelines"],
+      ];
+      if (me && me.role === "admin") tabs.unshift(["users", "Users"]);
+      return tabs;
+    }
+
+    function showTab(tab) {
+      availableTabs().forEach(([key]) => {
+        document.getElementById(`panel-${key}`).style.display = key === tab ? "block" : "none";
+      });
+      document.querySelectorAll("#tabs button").forEach((btn) => {
+        btn.classList.toggle("secondary", btn.getAttribute("data-tab") !== tab);
+      });
+      window.location.hash = tab;
+    }
+
+    function renderTabs() {
+      const tabs = availableTabs();
+      document.getElementById("tabs").innerHTML = tabs
+        .map(([key, label]) => `<button type="button" class="btn secondary" data-tab="${key}">${label}</button>`)
+        .join("");
+      document.querySelectorAll("#tabs button").forEach((btn) => {
+        btn.addEventListener("click", () => showTab(btn.getAttribute("data-tab")));
+      });
+      const requested = window.location.hash.replace("#", "");
+      const initial = tabs.find(([key]) => key === requested) ? requested : tabs[0][0];
+      showTab(initial);
+    }
+
+    // ------------------------------------------------------------ users
+
+    function statusBadge(u) {
+      if (u.invite_pending) return `<span class="badge pending">Invite pending</span>`;
+      return u.is_active ? `<span class="badge active">Active</span>` : `<span class="badge inactive">Deactivated</span>`;
+    }
+
+    function renderUsers() {
+      const tbody = document.querySelector("#users-table tbody");
+      tbody.innerHTML = users
+        .map((u) => {
+          const isSelf = u.id === me.user_id;
+          return `<tr>
+            <td>${escapeHtml(u.name)}</td>
+            <td>${escapeHtml(u.email)}</td>
+            <td>
+              <select data-role="${u.id}" ${isSelf ? "disabled" : ""} style="width:auto">
+                <option value="member" ${u.role === "member" ? "selected" : ""}>Member</option>
+                <option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option>
+              </select>
+            </td>
+            <td>${statusBadge(u)}</td>
+            <td>${u.last_login_at ? fmtDate(u.last_login_at) : "—"}</td>
+            <td>
+              <button class="btn small ${u.is_active ? "danger" : "secondary"}" data-toggle="${u.id}" data-active="${u.is_active}" ${isSelf ? "disabled" : ""}>
+                ${u.is_active ? "Deactivate" : "Reactivate"}
+              </button>
+            </td>
+          </tr>`;
+        })
+        .join("");
+
+      tbody.querySelectorAll("[data-role]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          await api("/api/users/set_role", { method: "POST", body: { user_id: sel.getAttribute("data-role"), role: sel.value } });
+          await loadUsers();
+        });
+      });
+      tbody.querySelectorAll("[data-toggle]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const isActive = btn.getAttribute("data-active") === "true";
+          await api("/api/users/set_active", { method: "POST", body: { user_id: btn.getAttribute("data-toggle"), is_active: !isActive } });
+          await loadUsers();
+        });
+      });
+    }
+
+    function openInviteModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Invite user</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="invite-form">
+          <div class="field"><label>Name *</label><input name="name" required></div>
+          <div class="field"><label>Email *</label><input name="email" type="email" required></div>
+          <div class="field">
+            <label>Role</label>
+            <select name="role"><option value="member">Member</option><option value="admin">Admin</option></select>
+          </div>
+          <button class="btn" type="submit" style="width:100%">Send invite</button>
+          <div class="error" id="invite-error" style="display:none"></div>
+          <div class="success" id="invite-success" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#invite-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#invite-error");
+        const successEl = backdrop.querySelector("#invite-success");
+        errorEl.style.display = "none";
+        try {
+          const res = await api("/api/users/invite", {
+            method: "POST",
+            body: { name: fd.get("name"), email: fd.get("email"), role: fd.get("role") },
+          });
+          await loadUsers();
+          if (res.emailed) {
+            closeModal();
+          } else {
+            successEl.textContent = `Invite created, but the email couldn't be sent (RESEND_API_KEY not configured?). Share this link manually: ${res.invite_link}`;
+            successEl.style.display = "block";
+            form.querySelector("button[type=submit]").style.display = "none";
+          }
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function loadUsers() {
+      const res = await api("/api/users/list");
+      users = res.users;
+      renderUsers();
+    }
+
+    // ------------------------------------------------------- properties
+
+    function renderProperties() {
+      const byType = { contact: [], company: [], deal: [] };
+      properties.forEach((p) => byType[p.object_type]?.push(p));
+      document.getElementById("properties-groups").innerHTML = Object.entries(OBJECT_TYPE_LABELS)
+        .map(([type, label]) => {
+          const rows = byType[type] || [];
+          return `<div class="card" style="margin-bottom:1rem">
+            <h2>${label}</h2>
+            ${rows.length
+              ? `<table><thead><tr><th>Label</th><th>Key</th><th>Type</th><th>Options</th></tr></thead><tbody>${rows
+                  .map(
+                    (p) => `<tr>
+                  <td>${escapeHtml(p.field_label)}</td>
+                  <td class="muted">${escapeHtml(p.field_key)}</td>
+                  <td><span class="badge pending">${escapeHtml(p.field_type)}</span></td>
+                  <td>${p.dropdown_options ? escapeHtml(p.dropdown_options.join(", ")) : ""}</td>
+                </tr>`
+                  )
+                  .join("")}</tbody></table>`
+              : `<div class="empty">No custom properties yet.</div>`}
+          </div>`;
+        })
+        .join("");
+    }
+
+    function openAddPropertyModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add property</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-property-form">
+          <div class="field">
+            <label>Object type *</label>
+            <select name="object_type">
+              <option value="contact">Contact</option>
+              <option value="company">Company</option>
+              <option value="deal">Deal</option>
+            </select>
+          </div>
+          <div class="field"><label>Label *</label><input name="field_label" placeholder="e.g. Tier" required></div>
+          <div class="field">
+            <label>Type *</label>
+            <select name="field_type" id="prop-field-type">
+              <option value="text">Text</option>
+              <option value="number">Number</option>
+              <option value="date">Date</option>
+              <option value="dropdown">Dropdown</option>
+              <option value="boolean">Yes/No</option>
+            </select>
+          </div>
+          <div class="field" id="prop-options-field" style="display:none">
+            <label>Dropdown options (comma-separated)</label>
+            <input name="dropdown_options" placeholder="e.g. A, B, C">
+          </div>
+          <button class="btn" type="submit" style="width:100%">Add property</button>
+          <div class="error" id="add-property-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-property-form");
+      form.querySelector("#prop-field-type").addEventListener("change", (e) => {
+        backdrop.querySelector("#prop-options-field").style.display = e.target.value === "dropdown" ? "block" : "none";
+      });
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#add-property-error");
+        const fieldType = fd.get("field_type");
+        const label = (fd.get("field_label") || "").trim();
+        try {
+          await api("/api/properties/create", {
+            method: "POST",
+            body: {
+              object_type: fd.get("object_type"),
+              field_key: slugify(label),
+              field_label: label,
+              field_type: fieldType,
+              dropdown_options: fieldType === "dropdown"
+                ? (fd.get("dropdown_options") || "").split(",").map((s) => s.trim()).filter(Boolean)
+                : null,
+            },
+          });
+          closeModal();
+          await loadProperties();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function loadProperties() {
+      const res = await api("/api/properties/list");
+      properties = res.properties;
+      renderProperties();
+    }
+
+    // -------------------------------------------------------- pipelines
+
+    function stageRow(stage) {
+      const status = stage.is_won ? "won" : stage.is_lost ? "lost" : "normal";
+      return `<div class="row" style="align-items:center;gap:0.5rem;padding:0.5rem 0;border-top:1px solid var(--border)">
+        <div style="flex:1">${escapeHtml(stage.name)}</div>
+        <select data-stage-status="${stage.id}" style="width:auto">
+          <option value="normal" ${status === "normal" ? "selected" : ""}>Normal</option>
+          <option value="won" ${status === "won" ? "selected" : ""}>Won</option>
+          <option value="lost" ${status === "lost" ? "selected" : ""}>Lost</option>
+        </select>
+        <button class="btn small secondary" type="button" data-rename-stage="${stage.id}" data-stage-name="${escapeHtml(stage.name)}">Rename</button>
+        <button class="btn small danger" type="button" data-archive-stage="${stage.id}">Archive</button>
+      </div>`;
+    }
+
+    function renderPipelines() {
+      document.getElementById("pipelines-list").innerHTML = pipelines
+        .map(
+          (p) => `<div class="card" style="margin-bottom:1rem">
+          <h2>${escapeHtml(p.name)} ${p.is_default ? '<span class="badge active">Default</span>' : ""}</h2>
+          <div>${p.stages.map(stageRow).join("")}</div>
+          <form data-add-stage="${p.id}" style="display:flex;gap:0.5rem;margin-top:0.75rem">
+            <input name="name" placeholder="New stage name" style="flex:1">
+            <button class="btn small secondary" type="submit">+ Add stage</button>
+          </form>
+        </div>`
+        )
+        .join("");
+
+      document.querySelectorAll("[data-stage-status]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const id = sel.getAttribute("data-stage-status");
+          await api("/api/pipeline_stages/update", {
+            method: "POST",
+            body: { id, is_won: sel.value === "won", is_lost: sel.value === "lost" },
+          });
+          await loadPipelines();
+        });
+      });
+      document.querySelectorAll("[data-rename-stage]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const newName = window.prompt("Rename stage to:", btn.getAttribute("data-stage-name"));
+          if (!newName || !newName.trim()) return;
+          await api("/api/pipeline_stages/update", { method: "POST", body: { id: btn.getAttribute("data-rename-stage"), name: newName.trim() } });
+          await loadPipelines();
+        });
+      });
+      document.querySelectorAll("[data-archive-stage]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("Archive this stage? It will be removed from the kanban board.")) return;
+          try {
+            await api("/api/pipeline_stages/archive", { method: "POST", body: { id: btn.getAttribute("data-archive-stage") } });
+            await loadPipelines();
+          } catch (err) {
+            alert(err.data?.error || err.message);
+          }
+        });
+      });
+      document.querySelectorAll("[data-add-stage]").forEach((form) => {
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(form);
+          const name = (fd.get("name") || "").trim();
+          if (!name) return;
+          await api("/api/pipeline_stages/create", { method: "POST", body: { pipeline_id: form.getAttribute("data-add-stage"), name } });
+          await loadPipelines();
+        });
+      });
+    }
+
+    function openAddPipelineModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add pipeline</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-pipeline-form">
+          <div class="field"><label>Name *</label><input name="name" required></div>
+          <p class="muted" style="font-size:0.85rem">Starts with the same default stages (New, Qualified, Proposal, Negotiation, Won, Lost) - rename or remove them afterward.</p>
+          <button class="btn" type="submit" style="width:100%">Add pipeline</button>
+          <div class="error" id="add-pipeline-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-pipeline-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#add-pipeline-error");
+        try {
+          await api("/api/pipelines/create", { method: "POST", body: { name: fd.get("name") } });
+          closeModal();
+          await loadPipelines();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function loadPipelines() {
+      const res = await api("/api/pipelines/list");
+      pipelines = res.pipelines;
+      renderPipelines();
+    }
+
+    // ------------------------------------------------------------- init
+
+    async function load() {
+      me = await renderNav("/settings.html");
+      renderTabs();
+      const tasks = [loadProperties(), loadPipelines()];
+      if (me.role === "admin") tasks.push(loadUsers());
+      await Promise.all(tasks);
+    }
+
+    document.getElementById("invite-btn").addEventListener("click", openInviteModal);
+    document.getElementById("add-property-btn").addEventListener("click", openAddPropertyModal);
+    document.getElementById("add-pipeline-btn").addEventListener("click", openAddPipelineModal);
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") console.error(err);
+    });
+  </script>
+</body>
+</html>

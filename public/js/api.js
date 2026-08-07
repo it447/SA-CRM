@@ -36,7 +36,7 @@ async function renderNav(active) {
     ["/deals.html", "Deals"],
   ];
   if (CURRENT_USER.role === "admin") {
-    links.push(["/users.html", "Users"]);
+    links.push(["/settings.html", "Settings"]);
   }
 
   const el = document.getElementById("sidebar");
@@ -205,6 +205,70 @@ function collectCustomPropsFromForm(definitions, formEl) {
     }
   });
   return out;
+}
+
+function slugify(str) {
+  return String(str || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+/** Minimal RFC4180-ish CSV parser: handles quoted fields (with embedded
+    commas/newlines) and "" as an escaped quote. Returns an array of objects
+    keyed by the header row. Good enough for HubSpot-style exports without
+    pulling in a library, matching the no-build-step approach everywhere else. */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += c;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inQuotes = true;
+    } else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\r") {
+      // skip - \n (or end of field) handles the row break
+    } else if (c === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += c;
+    }
+  }
+  if (field.length || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  if (!rows.length) return [];
+  const headers = rows[0].map((h) => h.trim());
+  return rows
+    .slice(1)
+    .filter((r) => r.some((v) => v.trim() !== ""))
+    .map((r) => {
+      const obj = {};
+      headers.forEach((h, idx) => (obj[h] = (r[idx] ?? "").trim()));
+      return obj;
+    });
 }
 
 function wireSortHeaders(tableEl, state, onSort) {

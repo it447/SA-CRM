@@ -14,7 +14,10 @@
       <div class="container">
         <div class="page-header">
           <div class="heading"><h1>Contacts</h1><div class="orange-bar"></div></div>
-          <button class="btn" id="add-btn">+ Add contact</button>
+          <div class="row" style="flex:0;gap:0.6rem">
+            <button class="btn secondary" id="import-btn">Import CSV</button>
+            <button class="btn" id="add-btn">+ Add contact</button>
+          </div>
         </div>
 
         <div class="filter-bar">
@@ -26,6 +29,7 @@
           <table id="contacts-table">
             <thead>
               <tr>
+                <th data-sort="record_id">ID</th>
                 <th data-sort="name">Name</th>
                 <th data-sort="email">Email</th>
                 <th data-sort="company_name">Company</th>
@@ -82,6 +86,7 @@
         const tr = document.createElement("tr");
         tr.setAttribute("data-clickable", "");
         tr.innerHTML = `
+          <td class="muted">#${c.record_id}</td>
           <td>${escapeHtml(fullName(c, "firstname", "lastname"))}</td>
           <td>${escapeHtml(c.email)}</td>
           <td>${escapeHtml(c.company_name || "")}</td>
@@ -147,6 +152,98 @@
       });
     }
 
+    function rowToImportPayload(csvRow) {
+      const get = (key) => {
+        const found = Object.keys(csvRow).find((h) => h.toLowerCase() === key);
+        return found ? csvRow[found] : "";
+      };
+      const customProperties = {};
+      state.propDefs.forEach((def) => {
+        const found = Object.keys(csvRow).find((h) => h.toLowerCase() === def.field_key.toLowerCase());
+        if (!found) return;
+        const raw = csvRow[found];
+        if (raw === "") return;
+        customProperties[def.field_key] = def.field_type === "number" ? Number(raw) : def.field_type === "boolean" ? /^(true|yes|1)$/i.test(raw) : raw;
+      });
+      return {
+        email: get("email"),
+        firstname: get("firstname") || get("first name"),
+        lastname: get("lastname") || get("last name"),
+        phone: get("phone"),
+        company_domain: get("company_domain") || get("company domain"),
+        source: get("source") || "csv_import",
+        custom_properties: customProperties,
+      };
+    }
+
+    function openImportModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Import contacts from CSV</h2><button class="modal-close" type="button">&times;</button></div>
+        <div class="field"><label>CSV file</label><input type="file" id="csv-file" accept=".csv"></div>
+        <p class="muted" style="font-size:0.85rem">
+          Expected columns: <code>email</code> (required), <code>firstname</code>, <code>lastname</code>,
+          <code>phone</code>, <code>company_domain</code>, <code>source</code>. Any column matching an
+          existing custom property's name is imported too. A row with an email that already exists updates
+          that contact instead of creating a duplicate.
+        </p>
+        <div id="import-preview"></div>
+        <button class="btn" id="import-confirm-btn" type="button" style="width:100%;display:none"></button>
+        <div class="error" id="import-error" style="display:none"></div>
+        <div class="success" id="import-result" style="display:none"></div>`);
+
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      let parsedRows = [];
+
+      backdrop.querySelector("#csv-file").addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        const errorEl = backdrop.querySelector("#import-error");
+        const confirmBtn = backdrop.querySelector("#import-confirm-btn");
+        errorEl.style.display = "none";
+        confirmBtn.style.display = "none";
+        if (!file) return;
+        const text = await file.text();
+        const csvRows = parseCsv(text);
+        if (!csvRows.length) {
+          errorEl.textContent = "Couldn't find any rows in that file.";
+          errorEl.style.display = "block";
+          return;
+        }
+        parsedRows = csvRows.map(rowToImportPayload).filter((r) => r.email);
+        const skippedNoEmail = csvRows.length - parsedRows.length;
+        backdrop.querySelector("#import-preview").innerHTML = `
+          <table style="margin-bottom:1rem">
+            <thead><tr><th>Email</th><th>First name</th><th>Last name</th></tr></thead>
+            <tbody>
+              ${parsedRows.slice(0, 5).map((r) => `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.firstname)}</td><td>${escapeHtml(r.lastname)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+          <p class="muted" style="font-size:0.85rem">${parsedRows.length} row(s) ready to import${skippedNoEmail ? `, ${skippedNoEmail} skipped (no email)` : ""}.</p>`;
+        confirmBtn.textContent = `Import ${parsedRows.length} contacts`;
+        confirmBtn.style.display = parsedRows.length ? "block" : "none";
+      });
+
+      backdrop.querySelector("#import-confirm-btn").addEventListener("click", async () => {
+        const errorEl = backdrop.querySelector("#import-error");
+        const resultEl = backdrop.querySelector("#import-result");
+        const confirmBtn = backdrop.querySelector("#import-confirm-btn");
+        errorEl.style.display = "none";
+        confirmBtn.disabled = true;
+        try {
+          const res = await api("/api/contacts/import", { method: "POST", body: { rows: parsedRows } });
+          resultEl.innerHTML = `Created ${res.created}, updated ${res.updated}, skipped ${res.skipped}.` +
+            (res.errors.length ? `<br>${res.errors.slice(0, 10).map((e) => `Row ${e.row}: ${escapeHtml(e.error)}`).join("<br>")}` : "");
+          resultEl.style.display = "block";
+          confirmBtn.style.display = "none";
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        } finally {
+          confirmBtn.disabled = false;
+        }
+      });
+    }
+
     async function load() {
       await renderNav("/contacts.html");
       const [contactsRes, companiesRes, propsRes] = await Promise.all([
@@ -179,6 +276,7 @@
       render();
     });
     document.getElementById("add-btn").addEventListener("click", openAddModal);
+    document.getElementById("import-btn").addEventListener("click", openImportModal);
 
     load().catch((err) => {
       if (err.message !== "unauthorized") console.error(err);

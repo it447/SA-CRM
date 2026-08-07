@@ -7,7 +7,7 @@ true instead, same pattern as the Sequencer's `archived: true` on sequences.
 import json
 
 from .db import query
-from .utils import extract_domain, normalize_email, now_utc
+from .utils import extract_domain, is_valid_email, normalize_email, now_utc
 
 # ---------------------------------------------------------------- internal
 
@@ -152,22 +152,27 @@ def find_contact_by_email(email):
     return query("select * from contacts where lower(email) = lower(%s)", (email,), fetch="one")
 
 
-def resolve_company_id_for_email(email, explicit_company_id=None):
-    """Auto-link a contact to a company by matching email domain against an
-    existing company's domain - including consumer providers (gmail.com etc.)
-    per explicit product decision, no exclusion list. Only links to a company
-    that already exists; never fabricates a new one just because a domain
-    doesn't match anything yet."""
+def resolve_or_create_company_for_domain(domain, user_id):
+    """Find a company with this domain, or create one named after the domain
+    (HubSpot-style) if nothing matches - including consumer providers
+    (gmail.com etc.) per explicit product decision, no exclusion list."""
+    if not domain:
+        return None
+    company = find_company_by_domain(domain)
+    if company:
+        return company["id"]
+    return create_company(domain, domain, {}, user_id)["id"]
+
+
+def resolve_or_create_company_for_email(email, explicit_company_id, user_id):
     if explicit_company_id:
         return explicit_company_id
-    domain = extract_domain(email)
-    company = find_company_by_domain(domain)
-    return company["id"] if company else None
+    return resolve_or_create_company_for_domain(extract_domain(email), user_id)
 
 
 def create_contact(email, firstname, lastname, phone, company_id, source, custom_properties, user_id):
     email = normalize_email(email)
-    resolved_company_id = resolve_company_id_for_email(email, company_id)
+    resolved_company_id = resolve_or_create_company_for_email(email, company_id, user_id)
     return query(
         """insert into contacts (email, firstname, lastname, phone, company_id, source, custom_properties, created_by, updated_by)
            values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning *""",
@@ -196,6 +201,63 @@ def archive_contact(contact_id, user_id):
     return _update_row("contacts", contact_id, {"archived": True, "updated_by": user_id})
 
 
+def import_contacts(rows, user_id):
+    """Bulk upsert for CSV import: creates a new contact per row, or updates
+    an existing one (matched by email) rather than erroring on a duplicate -
+    unlike the single-contact create endpoint, which is a deliberate 409.
+    A migration from HubSpot is expected to re-run this against overlapping
+    exports, so upsert is the useful default here.
+
+    Each row: {email, firstname, lastname, phone, company_domain, source,
+    custom_properties}. company_domain (if present) is used to resolve/create
+    the company; otherwise the domain is taken from the contact's own email,
+    same as manual creation."""
+    created = updated = skipped = 0
+    errors = []
+    for i, row in enumerate(rows):
+        email = normalize_email(row.get("email"))
+        if not is_valid_email(email):
+            skipped += 1
+            errors.append({"row": i + 1, "error": "missing or invalid email"})
+            continue
+        try:
+            company_domain = (row.get("company_domain") or "").strip().lower() or None
+            existing = find_contact_by_email(email)
+            if existing:
+                company_id = None
+                if company_domain and not existing.get("company_id"):
+                    company_id = resolve_or_create_company_for_domain(company_domain, user_id)
+                update_contact(
+                    existing["id"],
+                    firstname=row.get("firstname") or None,
+                    lastname=row.get("lastname") or None,
+                    phone=row.get("phone") or None,
+                    company_id=company_id,
+                    custom_properties=row.get("custom_properties") or None,
+                    user_id=user_id,
+                )
+                updated += 1
+            else:
+                explicit_company_id = (
+                    resolve_or_create_company_for_domain(company_domain, user_id) if company_domain else None
+                )
+                create_contact(
+                    email=email,
+                    firstname=row.get("firstname") or None,
+                    lastname=row.get("lastname") or None,
+                    phone=row.get("phone") or None,
+                    company_id=explicit_company_id,
+                    source=row.get("source") or "csv_import",
+                    custom_properties=row.get("custom_properties") or {},
+                    user_id=user_id,
+                )
+                created += 1
+        except Exception as e:
+            skipped += 1
+            errors.append({"row": i + 1, "error": str(e)})
+    return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
+
+
 # --------------------------------------------------------------- pipelines
 
 def list_pipelines_with_stages():
@@ -217,48 +279,116 @@ def get_stage(stage_id):
     return query("select * from pipeline_stages where id = %s", (stage_id,), fetch="one")
 
 
-# ------------------------------------------------------------------- deals
+DEFAULT_STAGE_TEMPLATE = [
+    ("New", 0, False, False),
+    ("Qualified", 1, False, False),
+    ("Proposal", 2, False, False),
+    ("Negotiation", 3, False, False),
+    ("Won", 4, True, False),
+    ("Lost", 5, False, True),
+]
 
-def list_deals(include_archived=False):
-    where = "" if include_archived else "where d.archived = false"
+
+def create_pipeline(name, user_id):
+    """New pipelines are seeded with the same default stage set as the
+    initial one (migrations/002_seed.sql) so they're immediately usable -
+    rename/add/archive stages afterward from the Settings > Pipelines tab."""
+    pipeline = query(
+        "insert into pipelines (name, is_default) values (%s, false) returning *",
+        (name,), fetch="one",
+    )
+    for stage_name, display_order, is_won, is_lost in DEFAULT_STAGE_TEMPLATE:
+        query(
+            """insert into pipeline_stages (pipeline_id, name, display_order, is_won, is_lost)
+               values (%s, %s, %s, %s, %s)""",
+            (pipeline["id"], stage_name, display_order, is_won, is_lost), fetch="none",
+        )
+    return pipeline
+
+
+def create_pipeline_stage(pipeline_id, name):
+    next_order = query(
+        "select coalesce(max(display_order), -1) + 1 as n from pipeline_stages where pipeline_id = %s",
+        (pipeline_id,), fetch="one",
+    )["n"]
     return query(
-        f"""select d.*, co.name as company_name, c.firstname as contact_firstname,
-                   c.lastname as contact_lastname, ps.name as stage_name
-            from deals d
-            left join companies co on co.id = d.company_id
-            left join contacts c on c.id = d.primary_contact_id
-            left join pipeline_stages ps on ps.id = d.stage_id
-            {where} order by d.created_at desc"""
+        """insert into pipeline_stages (pipeline_id, name, display_order, is_won, is_lost)
+           values (%s, %s, %s, false, false) returning *""",
+        (pipeline_id, name, next_order), fetch="one",
     )
 
 
-def get_deal(deal_id):
+def update_pipeline_stage(stage_id, name=None, is_won=None, is_lost=None):
+    fields = {}
+    if name is not None:
+        fields["name"] = name
+    if is_won is not None:
+        fields["is_won"] = is_won
+    if is_lost is not None:
+        fields["is_lost"] = is_lost
+    if not fields:
+        return get_stage(stage_id)
+    set_clauses = ", ".join(f"{k} = %s" for k in fields)
+    values = list(fields.values()) + [stage_id]
+    return query(f"update pipeline_stages set {set_clauses} where id = %s returning *", values, fetch="one")
+
+
+def count_active_deals_in_stage(stage_id):
     return query(
-        """select d.*, co.name as company_name, c.firstname as contact_firstname,
-                  c.lastname as contact_lastname, ps.name as stage_name
+        "select count(*) as n from deals where stage_id = %s and archived = false",
+        (stage_id,), fetch="one",
+    )["n"]
+
+
+def archive_pipeline_stage(stage_id):
+    """Refuses to archive a stage that still has active deals sitting in it -
+    archiving would make those deals silently disappear from the kanban board
+    (which only ever queries non-archived stages) while still existing in the
+    database, which would look like data loss to whoever's using the board."""
+    if count_active_deals_in_stage(stage_id) > 0:
+        return None
+    return query(
+        "update pipeline_stages set archived = true where id = %s returning *",
+        (stage_id,), fetch="one",
+    )
+
+
+# ------------------------------------------------------------------- deals
+
+DEAL_SELECT = """select d.*, co.name as company_name, c.firstname as contact_firstname,
+                  c.lastname as contact_lastname, ps.name as stage_name, p.name as pipeline_name,
+                  u.name as owner_name
            from deals d
            left join companies co on co.id = d.company_id
            left join contacts c on c.id = d.primary_contact_id
            left join pipeline_stages ps on ps.id = d.stage_id
-           where d.id = %s""",
-        (deal_id,), fetch="one",
-    )
+           left join pipelines p on p.id = d.pipeline_id
+           left join users u on u.id = d.owner_id"""
+
+
+def list_deals(include_archived=False):
+    where = "" if include_archived else "where d.archived = false"
+    return query(f"{DEAL_SELECT} {where} order by d.created_at desc")
+
+
+def get_deal(deal_id):
+    return query(f"{DEAL_SELECT} where d.id = %s", (deal_id,), fetch="one")
 
 
 def create_deal(name, company_id, primary_contact_id, pipeline_id, stage_id, amount, close_date,
-                 custom_properties, user_id):
+                 custom_properties, user_id, owner_id=None):
     return query(
         """insert into deals (name, company_id, primary_contact_id, pipeline_id, stage_id, amount,
-                               close_date, custom_properties, created_by, updated_by)
-           values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning *""",
+                               close_date, custom_properties, created_by, updated_by, owner_id)
+           values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning *""",
         (name, company_id, primary_contact_id, pipeline_id, stage_id, amount, close_date,
-         json.dumps(custom_properties or {}), user_id, user_id),
+         json.dumps(custom_properties or {}), user_id, user_id, owner_id or user_id),
         fetch="one",
     )
 
 
 def update_deal(deal_id, name=None, company_id=None, primary_contact_id=None, amount=None,
-                 close_date=None, custom_properties=None, user_id=None):
+                 close_date=None, custom_properties=None, owner_id=None, user_id=None):
     fields = {"updated_by": user_id}
     if name is not None:
         fields["name"] = name
@@ -272,6 +402,8 @@ def update_deal(deal_id, name=None, company_id=None, primary_contact_id=None, am
         fields["close_date"] = close_date
     if custom_properties is not None:
         fields["custom_properties"] = json.dumps(custom_properties)
+    if owner_id is not None:
+        fields["owner_id"] = owner_id
     return _update_row("deals", deal_id, fields)
 
 
@@ -289,6 +421,13 @@ def list_property_definitions(object_type=None):
     if object_type:
         return query("select * from property_definitions where object_type = %s order by created_at", (object_type,))
     return query("select * from property_definitions order by object_type, created_at")
+
+
+def get_property_definition(object_type, field_key):
+    return query(
+        "select * from property_definitions where object_type = %s and field_key = %s",
+        (object_type, field_key), fetch="one",
+    )
 
 
 def create_property_definition(object_type, field_key, field_label, field_type, dropdown_options=None):

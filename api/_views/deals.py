@@ -61,6 +61,7 @@ def create(self):
         close_date=body.get("close_date"),
         custom_properties=body.get("custom_properties"),
         user_id=self.user["user_id"],
+        owner_id=body.get("owner_id"),
     )
     self._send_json(201, {"deal": deal})
 
@@ -81,6 +82,7 @@ def update(self):
         amount=body.get("amount"),
         close_date=body.get("close_date"),
         custom_properties=body.get("custom_properties"),
+        owner_id=body.get("owner_id"),
         user_id=self.user["user_id"],
     )
     if not deal:

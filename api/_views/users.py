@@ -1,7 +1,7 @@
 import os
 from datetime import timedelta
 
-from _lib.auth import get_user_by_email, require_admin
+from _lib.auth import get_user_by_email, require_admin, require_auth
 from _lib.email_sender import send_invite_email
 from _lib.models import (
     create_invited_user,
@@ -16,7 +16,10 @@ INVITE_TTL_DAYS = 7
 
 
 def list_users(self):
-    if not require_admin(self):
+    # Any authenticated user, not just admins: the deal-owner picker on the
+    # Deals page needs the team roster too. The mutating actions below
+    # (invite/set_active/set_role) stay admin-only.
+    if not require_auth(self):
         return
     self._send_json(200, {"users": list_users_model()})
 

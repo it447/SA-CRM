@@ -24,7 +24,14 @@
         </div>
 
         <div class="detail-layout">
-          <div class="card" id="detail-fields"></div>
+          <div>
+            <div class="card" id="detail-fields"></div>
+            <div class="card" style="margin-top:1.5rem">
+              <h2>Deals</h2>
+              <div id="contact-deals"></div>
+              <div class="empty" id="deals-empty" style="display:none">No deals associated with this contact yet.</div>
+            </div>
+          </div>
 
           <div class="card">
             <h2>Activity</h2>
@@ -58,6 +65,7 @@
       document.getElementById("contact-name").textContent = fullName(contact, "firstname", "lastname");
       const custom = contact.custom_properties || {};
       let html = "";
+      html += fieldRow("Record ID", contact.record_id != null ? `#${contact.record_id}` : null);
       html += fieldRow("Email", contact.email);
       html += fieldRow("Phone", contact.phone);
       html += `<div class="detail-field"><div class="k">Company</div><div class="v">${
@@ -101,6 +109,23 @@
     async function loadTimeline() {
       const res = await api(`/api/activities/list?object_type=contact&object_id=${contactId}`);
       renderTimeline(res.activities);
+    }
+
+    async function renderDeals() {
+      const res = await api("/api/deals/list");
+      const linked = res.deals.filter((d) => d.primary_contact_id === contactId);
+      document.getElementById("deals-empty").style.display = linked.length ? "none" : "block";
+      document.getElementById("contact-deals").innerHTML = linked
+        .map(
+          (d) => `
+        <div style="padding:0.5rem 0">
+          <a href="/deal.html?id=${d.id}">${escapeHtml(d.name)}</a>
+          <div class="muted" style="font-size:0.82rem;margin-top:0.15rem">
+            ${escapeHtml(d.pipeline_name || "")} · ${escapeHtml(d.stage_name || "")}${d.owner_name ? ` · Owner: ${escapeHtml(d.owner_name)}` : ""}${d.amount != null ? ` · ${fmtMoney(d.amount)}` : ""}
+          </div>
+        </div>`
+        )
+        .join("");
     }
 
     function showActivityForm(type) {
@@ -193,7 +218,7 @@
       propDefs = propsRes.properties;
       companies = companiesRes.companies;
       renderDetail();
-      await loadTimeline();
+      await Promise.all([renderDeals(), loadTimeline()]);
     }
 
     document.getElementById("edit-btn").addEventListener("click", openEditModal);

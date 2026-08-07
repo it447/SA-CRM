@@ -4,10 +4,13 @@ from _lib.models import (
     create_contact,
     find_contact_by_email,
     get_contact,
+    import_contacts as import_contacts_model,
     list_contacts as list_contacts_model,
     update_contact,
 )
 from _lib.utils import is_valid_email, normalize_email
+
+MAX_IMPORT_ROWS = 1000
 
 
 def list_contacts(self):
@@ -83,3 +86,18 @@ def archive(self):
         self._send_json(404, {"error": "contact not found"})
         return
     self._send_json(200, {"contact": contact})
+
+
+def import_csv(self):
+    if not require_auth(self):
+        return
+    body = self._read_json_body()
+    rows = body.get("rows")
+    if not isinstance(rows, list) or not rows:
+        self._send_json(400, {"error": "rows must be a non-empty array"})
+        return
+    if len(rows) > MAX_IMPORT_ROWS:
+        self._send_json(400, {"error": f"Import is limited to {MAX_IMPORT_ROWS} rows at a time - split your file and try again."})
+        return
+    result = import_contacts_model(rows, self.user["user_id"])
+    self._send_json(200, result)
