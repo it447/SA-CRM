@@ -30,14 +30,12 @@ database, not just Redis.
 2. Once it's created, find the **connection string** on the project dashboard. Use
    the one that says **"Pooled connection"** (it has `-pooler` in the middle) - copy
    it, you'll need it in Step 5.
-3. Still on Neon, open the **SQL Editor** (left sidebar).
-4. Open `migrations/001_init.sql` from this repo, copy its entire contents, paste
-   into the SQL Editor, and click Run.
-5. Do the same with `migrations/002_seed.sql` (open it, copy, paste, Run). This just
-   creates a starting sales pipeline with some default stages (New, Qualified,
-   Proposal, Negotiation, Won, Lost) so deals have somewhere to go.
 
-That's it for the database - the tables are all set up.
+That's it - you do **not** need to open Neon's SQL Editor or paste any SQL by hand.
+The app creates its own tables automatically the very first time anyone logs in (see
+Step 6), and from then on, any new migration that gets added to the repo can be
+applied with one click from **Settings → Admin** - no more manual copy-pasting into
+a database console, even as this app keeps growing.
 
 ---
 
@@ -106,8 +104,9 @@ paste it into a Slack DM yourself.
 
 1. Go to `https://your-deployment.vercel.app/login.html`.
 2. Log in with the `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` you set in
-   Step 5. This creates your admin account automatically - it only works this one
-   time, so don't lose those values before your first login.
+   Step 5. This one login sets up all the database tables and creates your admin
+   account in a single step - it only works this once, so don't lose those values
+   before your first login.
 3. Go to **Settings** (left sidebar) → **Users** tab → **Invite user** → enter their
    name, email, and whether they should be an Admin or a regular Member.
 4. If Resend is set up, they'll get an email with a link to set their password. If
@@ -142,6 +141,14 @@ name matches a custom property you've already added. If a row's email matches an
 existing contact, that contact is updated instead of a duplicate being created, so
 it's safe to re-import the same export more than once.
 
+## Applying new database updates
+
+Every so often a change needs a database update (a new field, a new table). You'll
+never need to touch Neon's SQL Editor for this. Go to **Settings → Admin** (admin
+only) and click **Run pending migrations** - it shows which updates are already
+applied and which are pending, and applies whatever's new. Safe to click any time,
+even if there's nothing to do.
+
 ---
 
 ## Troubleshooting
@@ -151,5 +158,6 @@ it's safe to re-import the same export more than once.
   you're typing them, and that you redeployed after adding them.
 - **Invite says "couldn't be sent"** - `RESEND_API_KEY` isn't set or the sending
   domain isn't verified yet. The invite still works - use the link shown on screen.
-- **Deals page says "No pipeline configured"** - `migrations/002_seed.sql` wasn't run
-  against your database yet. Go back to Step 1.4.
+- **Deals page says "No pipeline configured"** or any page shows a red "Something
+  went wrong loading this page" banner - go to **Settings → Admin** and click **Run
+  pending migrations**.

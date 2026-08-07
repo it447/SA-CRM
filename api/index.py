@@ -12,9 +12,12 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _lib.http import BaseHandler
-from _views import activities, auth, companies, contacts, dashboard, deals, pipelines, properties, users
+from _views import activities, admin, auth, companies, contacts, dashboard, deals, pipelines, properties, users
 
 ROUTES = {
+    ("GET", "/api/admin/migrations"): admin.status,
+    ("POST", "/api/admin/migrations/run"): admin.run,
+
     ("GET", "/api/auth/status"): auth.status,
     ("POST", "/api/auth/login"): auth.login,
     ("POST", "/api/auth/logout"): auth.logout,

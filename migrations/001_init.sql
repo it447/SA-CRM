@@ -14,11 +14,19 @@
 
 create extension if not exists pgcrypto;
 
+-- Tracks which migrations/*.sql files have been applied, so the in-app
+-- migration runner (Settings > Admin) knows what's already run whether it
+-- was applied by that runner or pasted into a SQL editor by hand.
+create table if not exists schema_migrations (
+  filename   text primary key,
+  applied_at timestamptz not null default now()
+);
+
 -- =========================================================================
 -- Phase 1: auth
 -- =========================================================================
 
-create table users (
+create table if not exists users (
   id                      uuid primary key default gen_random_uuid(),
   email                   text not null unique,
   name                    text not null,
@@ -36,7 +44,7 @@ create table users (
 -- Phase 1: core CRM records
 -- =========================================================================
 
-create table companies (
+create table if not exists companies (
   id                uuid primary key default gen_random_uuid(),
   name              text not null,
   domain            text,                             -- lowercased, no scheme (e.g. "acme.com")
@@ -47,9 +55,9 @@ create table companies (
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now()
 );
-create index companies_domain_idx on companies (domain) where domain is not null;
+create index if not exists companies_domain_idx on companies (domain) where domain is not null;
 
-create table contacts (
+create table if not exists contacts (
   id                uuid primary key default gen_random_uuid(),
   email             text not null,                    -- always stored lowercased
   firstname         text,
@@ -66,10 +74,10 @@ create table contacts (
 );
 -- Dedup on email is the whole point of this index: ingestion (webhook/CSV)
 -- looks up by lower(email) before deciding to create vs update.
-create unique index contacts_email_lower_idx on contacts (lower(email));
-create index contacts_company_id_idx on contacts (company_id);
+create unique index if not exists contacts_email_lower_idx on contacts (lower(email));
+create index if not exists contacts_company_id_idx on contacts (company_id);
 
-create table pipelines (
+create table if not exists pipelines (
   id         uuid primary key default gen_random_uuid(),
   name       text not null,
   is_default boolean not null default false,
@@ -77,7 +85,7 @@ create table pipelines (
   created_at timestamptz not null default now()
 );
 
-create table pipeline_stages (
+create table if not exists pipeline_stages (
   id            uuid primary key default gen_random_uuid(),
   pipeline_id   uuid not null references pipelines(id),
   name          text not null,
@@ -86,9 +94,9 @@ create table pipeline_stages (
   is_lost       boolean not null default false,
   archived      boolean not null default false
 );
-create index pipeline_stages_pipeline_id_idx on pipeline_stages (pipeline_id, display_order);
+create index if not exists pipeline_stages_pipeline_id_idx on pipeline_stages (pipeline_id, display_order);
 
-create table deals (
+create table if not exists deals (
   id                  uuid primary key default gen_random_uuid(),
   name                text not null,
   company_id          uuid references companies(id),
@@ -104,10 +112,10 @@ create table deals (
   created_at          timestamptz not null default now(),
   updated_at          timestamptz not null default now()
 );
-create index deals_pipeline_stage_idx on deals (pipeline_id, stage_id);
-create index deals_company_id_idx on deals (company_id);
+create index if not exists deals_pipeline_stage_idx on deals (pipeline_id, stage_id);
+create index if not exists deals_company_id_idx on deals (company_id);
 
-create table property_definitions (
+create table if not exists property_definitions (
   id               uuid primary key default gen_random_uuid(),
   object_type      text not null check (object_type in ('contact', 'company', 'deal')),
   field_key        text not null,
@@ -123,7 +131,7 @@ create table property_definitions (
 -- email-type activities are added starting Phase 3, once email_log exists.
 -- =========================================================================
 
-create table activities (
+create table if not exists activities (
   id             uuid primary key default gen_random_uuid(),
   object_type    text not null check (object_type in ('contact', 'company', 'deal')),
   object_id      uuid not null,
@@ -135,13 +143,13 @@ create table activities (
   created_by     uuid references users(id),
   created_at     timestamptz not null default now()
 );
-create index activities_object_idx on activities (object_type, object_id, created_at desc);
+create index if not exists activities_object_idx on activities (object_type, object_id, created_at desc);
 
 -- =========================================================================
 -- Phase 2: ingestion (tables only - no API/UI yet)
 -- =========================================================================
 
-create table form_submissions (
+create table if not exists form_submissions (
   id          uuid primary key default gen_random_uuid(),
   source      text,                                     -- which form/webhook this arrived from
   payload     jsonb not null,                            -- raw incoming payload, for debugging
@@ -154,7 +162,7 @@ create table form_submissions (
 -- Sequencer's Redis model once this phase starts; no API/UI yet)
 -- =========================================================================
 
-create table sequences (
+create table if not exists sequences (
   id          uuid primary key default gen_random_uuid(),
   name        text not null,
   status      text not null default 'draft' check (status in ('draft', 'active', 'paused')),
@@ -164,7 +172,7 @@ create table sequences (
   updated_at  timestamptz not null default now()
 );
 
-create table sequence_steps (
+create table if not exists sequence_steps (
   id            uuid primary key default gen_random_uuid(),
   sequence_id   uuid not null references sequences(id),
   display_order integer not null,
@@ -172,9 +180,9 @@ create table sequence_steps (
   body          text,
   delay_days    integer not null default 0
 );
-create index sequence_steps_sequence_id_idx on sequence_steps (sequence_id, display_order);
+create index if not exists sequence_steps_sequence_id_idx on sequence_steps (sequence_id, display_order);
 
-create table enrollments (
+create table if not exists enrollments (
   id            uuid primary key default gen_random_uuid(),
   sequence_id   uuid not null references sequences(id),
   contact_id    uuid not null references contacts(id),
@@ -186,9 +194,9 @@ create table enrollments (
   updated_at    timestamptz not null default now(),
   unique (sequence_id, contact_id)
 );
-create index enrollments_status_idx on enrollments (status, next_send_at);
+create index if not exists enrollments_status_idx on enrollments (status, next_send_at);
 
-create table email_log (
+create table if not exists email_log (
   id            uuid primary key default gen_random_uuid(),
   contact_id    uuid references contacts(id),
   enrollment_id uuid references enrollments(id),
@@ -198,16 +206,23 @@ create table email_log (
   thread_ref    text,                                    -- Gmail thread id, for the reply UI
   sent_at       timestamptz not null default now()
 );
-create index email_log_contact_id_idx on email_log (contact_id, sent_at desc);
+create index if not exists email_log_contact_id_idx on email_log (contact_id, sent_at desc);
 
-alter table activities add constraint activities_email_log_fk
-  foreign key (email_log_id) references email_log(id);
+-- ALTER TABLE ADD CONSTRAINT has no IF NOT EXISTS in Postgres, so this
+-- checks pg_constraint directly to stay safe to run more than once.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'activities_email_log_fk') then
+    alter table activities add constraint activities_email_log_fk
+      foreign key (email_log_id) references email_log(id);
+  end if;
+end $$;
 
 -- =========================================================================
 -- Phase 4: lists / segments (tables only - no API/UI yet)
 -- =========================================================================
 
-create table lists (
+create table if not exists lists (
   id          uuid primary key default gen_random_uuid(),
   name        text not null,
   object_type text not null check (object_type in ('contact', 'company')),
@@ -220,7 +235,7 @@ create table lists (
   created_at  timestamptz not null default now()
 );
 
-create table list_members (
+create table if not exists list_members (
   list_id    uuid not null references lists(id),
   object_id  uuid not null,                             -- polymorphic: contacts.id or companies.id per lists.object_type
   added_at   timestamptz not null default now(),
@@ -231,7 +246,7 @@ create table list_members (
 -- Phase 5: automation (tables only - no API/UI yet)
 -- =========================================================================
 
-create table automations (
+create table if not exists automations (
   id           uuid primary key default gen_random_uuid(),
   name         text not null,
   trigger_type text not null,                           -- e.g. "list_entered", "deal_stage_entered", "form_submitted"
@@ -242,3 +257,5 @@ create table automations (
   created_by   uuid references users(id),
   created_at   timestamptz not null default now()
 );
+
+insert into schema_migrations (filename) values ('001_init.sql') on conflict do nothing;

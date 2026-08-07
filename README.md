@@ -34,11 +34,13 @@ api/
     redis_client.py  Upstash Redis client - sessions only in Phase 1
     auth.py          bcrypt hashing, server-side sessions, require_auth/require_admin
     email_sender.py  Resend wrapper for invite emails
+    migrations.py    migration runner - see "Database migrations" below
     models.py        all Postgres data access (contacts/companies/deals/etc.)
     http.py          BaseHandler: JSON responses, cookies, request bodies
     utils.py         email validation, domain extraction, tokens
   _views/
     auth.py          login / logout / status / accept_invite
+    admin.py         admin: migration status / run pending migrations
     users.py         admin: list / invite / set_active / set_role
     contacts.py       companies.py       deals.py    CRUD for each object type
                      + contacts.import_csv (bulk upsert)
@@ -52,6 +54,26 @@ migrations/
   002_seed.sql       default pipeline + stages
   003_owner_and_record_ids.sql   deals.owner_id; record_id on contacts/companies/deals
 ```
+
+### Database migrations
+
+Every `migrations/*.sql` file is idempotent (`create table if not exists`, `add
+column if not exists`, etc.) and self-registers into a `schema_migrations` table it
+also creates if missing. `_lib/migrations.py` reads that table to know what's already
+applied and runs whatever isn't - exposed as `GET /api/admin/migrations` (status) and
+`POST /api/admin/migrations/run` (apply pending ones), both admin-only, with a button
+in **Settings → Admin**. Adding a new migration to the repo is enough; no one ever
+needs to open a database console and paste SQL by hand, for this migration or any
+future one. `vercel.json`'s `includeFiles` ships the `migrations/` folder inside the
+serverless function bundle so the files are readable at runtime, not just at build
+time.
+
+The very first login is a special case: a brand-new database has no `users` table
+yet, so the initial bootstrap-admin check (`_maybe_bootstrap_admin` in
+`_views/auth.py`) catches that failure and calls the same migration runner once before
+retrying - so setup never requires touching Neon's SQL Editor either, not even for the
+very first table. See `.env.example`'s `DATABASE_URL` / `BOOTSTRAP_ADMIN_EMAIL` /
+`BOOTSTRAP_ADMIN_PASSWORD`.
 
 ## Auth: real multi-user, not a shared password
 
@@ -199,8 +221,8 @@ function duration limit.
 See `SETUP_GUIDE.md` for a plain step-by-step walkthrough. Short version:
 
 1. Create a Postgres database (Neon recommended - free tier, and Vercel's Marketplace
-   integration injects `DATABASE_URL` automatically). Run `migrations/001_init.sql`
-   then `migrations/002_seed.sql` against it.
+   integration injects `DATABASE_URL` automatically). No manual SQL step - see
+   "Database migrations" above.
 2. Create an Upstash Redis database (same as the other two tools - directly via
    upstash.com or Vercel's Marketplace "KV" integration; either variable naming works).
 3. Sign up for [Resend](https://resend.com) and verify a sending domain, for invite
@@ -208,8 +230,9 @@ See `SETUP_GUIDE.md` for a plain step-by-step walkthrough. Short version:
    sharing the link.
 4. Set the environment variables in `.env.example`.
 5. `vercel deploy`.
-6. Log in once with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` to create the
-   first admin account, then invite everyone else from `/settings.html`.
+6. Log in once with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` - this sets up
+   the database tables and creates the first admin account in one step - then invite
+   everyone else from `/settings.html`.
 
 ## Local development
 

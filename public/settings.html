@@ -37,6 +37,22 @@
           <div class="page-header"><div></div><button class="btn" id="add-pipeline-btn">+ Add pipeline</button></div>
           <div id="pipelines-list"></div>
         </div>
+
+        <div id="panel-admin" style="display:none">
+          <div class="page-header"><div></div><button class="btn" id="run-migrations-btn">Run pending migrations</button></div>
+          <div class="card">
+            <h2>Database migrations</h2>
+            <p class="muted" style="font-size:0.85rem">
+              Applies any migrations/*.sql files that haven't run against this database yet, in order.
+              Safe to click any time - already-applied ones are skipped.
+            </p>
+            <table id="migrations-table">
+              <thead><tr><th>File</th><th>Status</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <div id="migrations-result" style="display:none"></div>
+          </div>
+        </div>
       </div>
     </main>
   </div>
@@ -56,7 +72,10 @@
         ["properties", "Properties"],
         ["pipelines", "Pipelines"],
       ];
-      if (me && me.role === "admin") tabs.unshift(["users", "Users"]);
+      if (me && me.role === "admin") {
+        tabs.unshift(["users", "Users"]);
+        tabs.push(["admin", "Admin"]);
+      }
       return tabs;
     }
 
@@ -377,19 +396,69 @@
       renderPipelines();
     }
 
+    // ------------------------------------------------------------ admin
+
+    let migrations = [];
+
+    function renderMigrations() {
+      document.querySelector("#migrations-table tbody").innerHTML = migrations
+        .map(
+          (m) => `<tr>
+          <td>${escapeHtml(m.filename)}</td>
+          <td>${m.applied ? '<span class="badge active">Applied</span>' : '<span class="badge pending">Pending</span>'}</td>
+        </tr>`
+        )
+        .join("");
+    }
+
+    async function loadMigrations() {
+      const res = await api("/api/admin/migrations");
+      migrations = res.migrations;
+      renderMigrations();
+    }
+
+    async function runMigrations() {
+      const btn = document.getElementById("run-migrations-btn");
+      const resultEl = document.getElementById("migrations-result");
+      btn.disabled = true;
+      resultEl.style.display = "none";
+      try {
+        const res = await api("/api/admin/migrations/run", { method: "POST" });
+        if (!res.results.length) {
+          resultEl.className = "success";
+          resultEl.textContent = "Nothing to run - everything's already applied.";
+        } else {
+          const failed = res.results.find((r) => r.status === "error");
+          resultEl.className = failed ? "error" : "success";
+          resultEl.innerHTML = res.results
+            .map((r) => (r.status === "applied" ? `${escapeHtml(r.filename)}: applied` : `${escapeHtml(r.filename)}: ERROR - ${escapeHtml(r.error)}`))
+            .join("<br>");
+        }
+        resultEl.style.display = "block";
+        await loadMigrations();
+      } catch (err) {
+        resultEl.className = "error";
+        resultEl.textContent = err.data?.error || err.message;
+        resultEl.style.display = "block";
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     // ------------------------------------------------------------- init
 
     async function load() {
       me = await renderNav("/settings.html");
       renderTabs();
       const tasks = [loadProperties(), loadPipelines()];
-      if (me.role === "admin") tasks.push(loadUsers());
+      if (me.role === "admin") tasks.push(loadUsers(), loadMigrations());
       await Promise.all(tasks);
     }
 
     document.getElementById("invite-btn").addEventListener("click", openInviteModal);
     document.getElementById("add-property-btn").addEventListener("click", openAddPropertyModal);
     document.getElementById("add-pipeline-btn").addEventListener("click", openAddPipelineModal);
+    document.getElementById("run-migrations-btn").addEventListener("click", runMigrations);
 
     load().catch((err) => {
       if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
