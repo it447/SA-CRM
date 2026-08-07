@@ -5,8 +5,8 @@ serverless function container the way api/_lib/redis_client.py's module-level
 Redis client is in the Cold Email Sequencer. Reconnects automatically if the
 connection has gone stale (idle serverless containers can have their DB
 connection dropped underneath them). Use the pooled Neon connection string
-(DATABASE_URL) - see .env.example - so many short-lived function invocations
-don't exhaust Postgres's own connection limit.
+- see .env.example - so many short-lived function invocations don't exhaust
+Postgres's own connection limit.
 """
 import os
 
@@ -14,6 +14,21 @@ import psycopg2
 import psycopg2.extras
 
 _conn = None
+
+
+def _database_url():
+    # DATABASE_URL if Neon was connected directly; POSTGRES_URL/POSTGRES_PRISMA_URL
+    # if connected through Vercel's own Neon/Postgres Marketplace integration,
+    # which doesn't always use the DATABASE_URL name - same reasoning as
+    # redis_client.py falling back to Vercel's legacy KV_REST_API_* names.
+    for name in ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    raise RuntimeError(
+        "No Postgres connection string found. Set DATABASE_URL (or POSTGRES_URL / "
+        "POSTGRES_PRISMA_URL if connected via Vercel's Marketplace integration)."
+    )
 
 
 def get_conn():
@@ -29,7 +44,7 @@ def get_conn():
             except Exception:
                 pass
             _conn = None
-    _conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    _conn = psycopg2.connect(_database_url())
     _conn.autocommit = True
     return _conn
 
