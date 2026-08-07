@@ -6,9 +6,12 @@
 --     (like HubSpot's record IDs) for humans to reference a record by,
 --     alongside the uuid primary key everything else (FKs, URLs) still uses.
 
-alter table deals add column owner_id uuid references users(id);
+-- IF NOT EXISTS on every column add makes this migration safe to run more
+-- than once - useful since it's easy to lose track of whether it already
+-- ran against a given database.
+alter table deals add column if not exists owner_id uuid references users(id);
 update deals set owner_id = created_by where owner_id is null;
 
-alter table contacts add column record_id bigserial unique;
-alter table companies add column record_id bigserial unique;
-alter table deals add column record_id bigserial unique;
+alter table contacts add column if not exists record_id bigserial unique;
+alter table companies add column if not exists record_id bigserial unique;
+alter table deals add column if not exists record_id bigserial unique;

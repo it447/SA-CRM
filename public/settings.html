@@ -278,7 +278,7 @@
 
     function stageRow(stage) {
       const status = stage.is_won ? "won" : stage.is_lost ? "lost" : "normal";
-      return `<div class="row" style="align-items:center;gap:0.5rem;padding:0.5rem 0;border-top:1px solid var(--border)">
+      return `<div style="display:flex;align-items:center;gap:0.5rem;padding:0.5rem 0;border-top:1px solid var(--border)">
         <div style="flex:1">${escapeHtml(stage.name)}</div>
         <select data-stage-status="${stage.id}" style="width:auto">
           <option value="normal" ${status === "normal" ? "selected" : ""}>Normal</option>
@@ -392,7 +392,7 @@
     document.getElementById("add-pipeline-btn").addEventListener("click", openAddPipelineModal);
 
     load().catch((err) => {
-      if (err.message !== "unauthorized") console.error(err);
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
     });
   </script>
 </body>

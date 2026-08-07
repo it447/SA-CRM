@@ -133,7 +133,7 @@ th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: u
 /* -------------------------------------------------------------- button */
 
 .btn {
-  display: inline-flex; align-items: center; gap: 0.4rem;
+  display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap;
   background: #ff6432; color: #fef2de; border: none;
   padding: 0.6rem 1.1rem; border-radius: var(--radius-sm); font-size: 0.9rem; font-weight: 500;
   font-family: inherit; cursor: pointer;
@@ -173,6 +173,11 @@ label { font-size: 0.85rem; color: var(--muted); display: block; margin-bottom: 
 
 .row { display: flex; gap: 1rem; }
 .row > * { flex: 1; }
+
+/* For groups of buttons/selects that should size to their own content
+   (page-header actions, activity-type buttons) rather than .row's
+   equal-width-children behavior, which squeezes them and wraps their text. */
+.btn-group { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 
 .muted { color: var(--muted); }
 .error, .success {

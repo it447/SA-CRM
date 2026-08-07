@@ -128,7 +128,7 @@
     document.getElementById("add-btn").addEventListener("click", openAddModal);
 
     load().catch((err) => {
-      if (err.message !== "unauthorized") console.error(err);
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
     });
   </script>
 </body>

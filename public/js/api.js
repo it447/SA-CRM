@@ -207,6 +207,20 @@ function collectCustomPropsFromForm(definitions, formEl) {
   return out;
 }
 
+/** Renders a visible error card at the top of the page's main container.
+    Used as a fallback when a page's initial load() fails, so a backend
+    error (e.g. a migration that hasn't been run yet) shows something
+    instead of silently leaving the page blank with only a console error. */
+function showPageError(err) {
+  const container = document.querySelector(".container");
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = "error";
+  el.style.marginBottom = "1.5rem";
+  el.textContent = `Something went wrong loading this page (${err.data?.error || err.message}). Try refreshing - if it keeps happening, check that all database migrations have been run.`;
+  container.prepend(el);
+}
+
 function slugify(str) {
   return String(str || "")
     .toLowerCase()
