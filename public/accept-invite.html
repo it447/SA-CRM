@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Set your password — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="login-wrap">
+    <div class="card login-card" id="invite-card">
+      <div class="brand-s">S</div>
+      <h1>Welcome</h1>
+      <p class="muted" id="invite-intro">Checking your invite link&hellip;</p>
+      <form id="accept-form" style="display:none">
+        <div class="field">
+          <label for="password">Set a password</label>
+          <input type="password" id="password" name="password" minlength="8" required>
+        </div>
+        <button class="btn" type="submit" style="width:100%">Set password &amp; log in</button>
+        <div class="error" id="error" style="display:none"></div>
+      </form>
+    </div>
+  </div>
+  <script>
+    const token = new URLSearchParams(window.location.search).get("token") || "";
+    const introEl = document.getElementById("invite-intro");
+    const formEl = document.getElementById("accept-form");
+    const errorEl = document.getElementById("error");
+
+    async function init() {
+      if (!token) {
+        introEl.textContent = "This invite link is missing its token.";
+        return;
+      }
+      const res = await fetch(`/api/auth/invite_info?token=${encodeURIComponent(token)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        introEl.textContent = data.error || "This invite link is invalid or has expired.";
+        return;
+      }
+      introEl.textContent = `Set a password for ${data.email} to finish setting up your account.`;
+      formEl.style.display = "block";
+    }
+
+    formEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorEl.style.display = "none";
+      const password = document.getElementById("password").value;
+      try {
+        const res = await fetch("/api/auth/accept_invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errorEl.textContent = data.error || "Could not set your password.";
+          errorEl.style.display = "block";
+          return;
+        }
+        window.location.href = "/index.html";
+      } catch (err) {
+        errorEl.textContent = "Could not reach the server. Please try again.";
+        errorEl.style.display = "block";
+      }
+    });
+
+    init();
+  </script>
+</body>
+</html>

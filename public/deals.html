@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deals — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Deals</h1><div class="orange-bar"></div></div>
+          <div class="btn-group">
+            <select id="pipeline-select" style="width:auto"></select>
+            <a class="btn secondary" href="/settings.html#pipelines">Manage pipelines</a>
+            <button class="btn" id="add-btn">+ Add deal</button>
+          </div>
+        </div>
+
+        <div class="kanban" id="kanban"></div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const state = { pipelines: [], deals: [], companies: [], contacts: [], users: [], propDefs: [], pipelineId: null };
+
+    function currentPipeline() {
+      return state.pipelines.find((p) => p.id === state.pipelineId);
+    }
+
+    function dealsForStage(stageId) {
+      return state.deals.filter((d) => d.stage_id === stageId);
+    }
+
+    function renderKanban() {
+      const pipeline = currentPipeline();
+      const kanban = document.getElementById("kanban");
+      if (!pipeline) {
+        kanban.innerHTML = `<div class="empty">No pipeline configured.</div>`;
+        return;
+      }
+      kanban.innerHTML = pipeline.stages
+        .map((stage) => {
+          const deals = dealsForStage(stage.id);
+          const total = deals.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+          const headerClass = stage.is_won ? "won" : stage.is_lost ? "lost" : "";
+          return `
+            <div class="kanban-column" data-stage-id="${stage.id}">
+              <div class="kanban-column-header ${headerClass}">
+                <span class="stage-name">${escapeHtml(stage.name)}</span>
+                <span class="stage-total">${deals.length} · ${fmtMoney(total)}</span>
+              </div>
+              <div class="kanban-cards">
+                ${deals
+                  .map(
+                    (d) => `
+                  <div class="deal-card" draggable="true" data-deal-id="${d.id}">
+                    <div class="deal-name">${escapeHtml(d.name)}</div>
+                    ${d.amount != null ? `<div class="deal-amount">${fmtMoney(d.amount)}</div>` : ""}
+                    ${d.company_name ? `<div class="deal-company">${escapeHtml(d.company_name)}</div>` : ""}
+                    ${d.owner_name ? `<div class="deal-company">Owner: ${escapeHtml(d.owner_name)}</div>` : ""}
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      wireDragAndDrop();
+    }
+
+    function wireDragAndDrop() {
+      document.querySelectorAll(".deal-card").forEach((card) => {
+        card.addEventListener("dragstart", (e) => {
+          e.dataTransfer.setData("text/plain", card.getAttribute("data-deal-id"));
+          card.classList.add("dragging");
+        });
+        card.addEventListener("dragend", () => card.classList.remove("dragging"));
+        card.addEventListener("click", () => {
+          window.location.href = `/deal.html?id=${card.getAttribute("data-deal-id")}`;
+        });
+      });
+
+      document.querySelectorAll(".kanban-column").forEach((col) => {
+        col.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          col.classList.add("drag-over");
+        });
+        col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+        col.addEventListener("drop", async (e) => {
+          e.preventDefault();
+          col.classList.remove("drag-over");
+          const dealId = e.dataTransfer.getData("text/plain");
+          const stageId = col.getAttribute("data-stage-id");
+          const deal = state.deals.find((d) => d.id === dealId);
+          if (!deal || deal.stage_id === stageId) return;
+          deal.stage_id = stageId;
+          renderKanban();
+          try {
+            await api("/api/deals/move_stage", { method: "POST", body: { id: dealId, stage_id: stageId } });
+          } catch (err) {
+            await loadDeals();
+          }
+        });
+      });
+    }
+
+    function openAddModal() {
+      const pipeline = currentPipeline();
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add deal</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-form">
+          <div class="field"><label>Name *</label><input name="name" required></div>
+          <div class="row">
+            <div class="field"><label>Amount</label><input name="amount" type="number" step="0.01"></div>
+            <div class="field"><label>Close date</label><input name="close_date" type="date"></div>
+          </div>
+          <div class="field">
+            <label>Stage</label>
+            <select name="stage_id">
+              ${(pipeline?.stages || []).map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>Company</label>
+            <select name="company_id"><option value="">None</option>${state.companies.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</select>
+          </div>
+          <div class="field">
+            <label>Primary contact</label>
+            <select name="primary_contact_id"><option value="">None</option>${state.contacts.map((c) => `<option value="${c.id}">${escapeHtml(fullName(c, "firstname", "lastname"))}</option>`).join("")}</select>
+          </div>
+          <div class="field">
+            <label>Owner</label>
+            <select name="owner_id">${state.users.map((u) => `<option value="${u.id}" ${CURRENT_USER && u.id === CURRENT_USER.user_id ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}</select>
+          </div>
+          ${renderCustomPropsFields(state.propDefs, {})}
+          <button class="btn" type="submit" style="width:100%">Add deal</button>
+          <div class="error" id="add-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#add-error");
+        try {
+          await api("/api/deals/create", {
+            method: "POST",
+            body: {
+              name: fd.get("name"),
+              amount: fd.get("amount") || null,
+              close_date: fd.get("close_date") || null,
+              pipeline_id: state.pipelineId,
+              stage_id: fd.get("stage_id"),
+              company_id: fd.get("company_id") || null,
+              primary_contact_id: fd.get("primary_contact_id") || null,
+              owner_id: fd.get("owner_id") || null,
+              custom_properties: collectCustomPropsFromForm(state.propDefs, form),
+            },
+          });
+          closeModal();
+          await loadDeals();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function loadDeals() {
+      const res = await api("/api/deals/list");
+      state.deals = res.deals;
+      renderKanban();
+    }
+
+    async function load() {
+      await renderNav("/deals.html");
+      const [pipelinesRes, dealsRes, companiesRes, contactsRes, usersRes, propsRes] = await Promise.all([
+        api("/api/pipelines/list"),
+        api("/api/deals/list"),
+        api("/api/companies/list"),
+        api("/api/contacts/list"),
+        api("/api/users/list"),
+        api("/api/properties/list?object_type=deal"),
+      ]);
+      state.pipelines = pipelinesRes.pipelines;
+      state.deals = dealsRes.deals;
+      state.companies = companiesRes.companies;
+      state.contacts = contactsRes.contacts;
+      state.users = usersRes.users;
+      state.propDefs = propsRes.properties;
+      state.pipelineId = (state.pipelines.find((p) => p.is_default) || state.pipelines[0] || {}).id;
+
+      const pipelineSelect = document.getElementById("pipeline-select");
+      pipelineSelect.innerHTML = state.pipelines.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
+      pipelineSelect.value = state.pipelineId;
+
+      renderKanban();
+    }
+
+    document.getElementById("pipeline-select").addEventListener("change", (e) => {
+      state.pipelineId = e.target.value;
+      renderKanban();
+    });
+    document.getElementById("add-btn").addEventListener("click", openAddModal);
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

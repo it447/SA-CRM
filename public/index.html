@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dashboard — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <h1>Dashboard</h1>
+        <div class="orange-bar"></div>
+        <div class="grid stats" id="stats"></div>
+
+        <div class="row">
+          <div class="section card">
+            <h2>Get started</h2>
+            <p class="muted">Add your first records, or invite your team.</p>
+            <div class="row" style="gap:0.6rem">
+              <a class="btn secondary" href="/contacts.html">Add a contact</a>
+              <a class="btn secondary" href="/companies.html">Add a company</a>
+              <a class="btn secondary" href="/deals.html">Add a deal</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    function statTile(value, label) {
+      return `<div class="card stat-tile"><div class="value">${value}</div><div class="label">${label}</div></div>`;
+    }
+
+    async function load() {
+      await renderNav("/index.html");
+      const stats = await api("/api/dashboard/stats");
+      document.getElementById("stats").innerHTML = [
+        statTile(stats.contacts, "Contacts"),
+        statTile(stats.companies, "Companies"),
+        statTile(stats.open_deals, "Open deals"),
+        statTile(fmtMoney(stats.open_deals_value), "Open pipeline value"),
+        statTile(stats.won_deals, "Deals won"),
+        statTile(fmtMoney(stats.won_deals_value), "Won value"),
+      ].join("");
+    }
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

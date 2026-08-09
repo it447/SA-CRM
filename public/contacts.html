@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Contacts — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Contacts</h1><div class="orange-bar"></div></div>
+          <div class="btn-group">
+            <button class="btn secondary" id="import-btn">Import CSV</button>
+            <button class="btn" id="add-btn">+ Add contact</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input type="text" class="search" id="search" placeholder="Search name or email...">
+          <select id="company-filter"><option value="">All companies</option></select>
+        </div>
+
+        <div class="card">
+          <table id="contacts-table">
+            <thead>
+              <tr>
+                <th data-sort="record_id">ID</th>
+                <th data-sort="name">Name</th>
+                <th data-sort="email">Email</th>
+                <th data-sort="company_name">Company</th>
+                <th data-sort="phone">Phone</th>
+                <th data-sort="source">Source</th>
+                <th data-sort="created_at">Created</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div class="empty" id="empty" style="display:none">No contacts yet.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const state = {
+      contacts: [],
+      companies: [],
+      propDefs: [],
+      sort: makeSortState("created_at", "desc"),
+      search: "",
+      companyId: "",
+    };
+
+    function accessor(row, key) {
+      if (key === "name") return fullName(row, "firstname", "lastname");
+      return row[key];
+    }
+
+    function visibleContacts() {
+      let rows = state.contacts;
+      if (state.search) {
+        const q = state.search.toLowerCase();
+        rows = rows.filter((c) =>
+          fullName(c, "firstname", "lastname").toLowerCase().includes(q) ||
+          (c.email || "").toLowerCase().includes(q)
+        );
+      }
+      if (state.companyId) {
+        rows = rows.filter((c) => c.company_id === state.companyId);
+      }
+      return sortRows(rows, state.sort, accessor);
+    }
+
+    function render() {
+      const rows = visibleContacts();
+      const tbody = document.querySelector("#contacts-table tbody");
+      tbody.innerHTML = "";
+      document.getElementById("empty").style.display = rows.length ? "none" : "block";
+      rows.forEach((c) => {
+        const tr = document.createElement("tr");
+        tr.setAttribute("data-clickable", "");
+        tr.innerHTML = `
+          <td class="muted">#${c.record_id}</td>
+          <td>${escapeHtml(fullName(c, "firstname", "lastname"))}</td>
+          <td>${escapeHtml(c.email)}</td>
+          <td>${escapeHtml(c.company_name || "")}</td>
+          <td>${escapeHtml(c.phone || "")}</td>
+          <td>${escapeHtml(c.source || "")}</td>
+          <td>${fmtDateOnly(c.created_at)}</td>`;
+        tr.addEventListener("click", () => {
+          window.location.href = `/contact.html?id=${encodeURIComponent(c.id)}`;
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    function openAddModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add contact</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-contact-form">
+          <div class="row">
+            <div class="field"><label>First name</label><input name="firstname"></div>
+            <div class="field"><label>Last name</label><input name="lastname"></div>
+          </div>
+          <div class="field"><label>Email *</label><input name="email" type="email" required></div>
+          <div class="field"><label>Phone</label><input name="phone"></div>
+          <div class="field">
+            <label>Company</label>
+            <select name="company_id">
+              <option value="">None</option>
+              ${state.companies.map((co) => `<option value="${co.id}">${escapeHtml(co.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Source</label><input name="source" placeholder="e.g. website form, manual"></div>
+          ${renderCustomPropsFields(state.propDefs, {})}
+          <button class="btn" type="submit" style="width:100%">Add contact</button>
+          <div class="error" id="add-error" style="display:none"></div>
+        </form>`);
+
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-contact-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errorEl = backdrop.querySelector("#add-error");
+        errorEl.style.display = "none";
+        const fd = new FormData(form);
+        try {
+          await api("/api/contacts/create", {
+            method: "POST",
+            body: {
+              email: fd.get("email"),
+              firstname: fd.get("firstname"),
+              lastname: fd.get("lastname"),
+              phone: fd.get("phone"),
+              company_id: fd.get("company_id") || null,
+              source: fd.get("source"),
+              custom_properties: collectCustomPropsFromForm(state.propDefs, form),
+            },
+          });
+          closeModal();
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    function rowToImportPayload(csvRow) {
+      const get = (key) => {
+        const found = Object.keys(csvRow).find((h) => h.toLowerCase() === key);
+        return found ? csvRow[found] : "";
+      };
+      const customProperties = {};
+      state.propDefs.forEach((def) => {
+        const found = Object.keys(csvRow).find((h) => h.toLowerCase() === def.field_key.toLowerCase());
+        if (!found) return;
+        const raw = csvRow[found];
+        if (raw === "") return;
+        customProperties[def.field_key] = def.field_type === "number" ? Number(raw) : def.field_type === "boolean" ? /^(true|yes|1)$/i.test(raw) : raw;
+      });
+      return {
+        email: get("email"),
+        firstname: get("firstname") || get("first name"),
+        lastname: get("lastname") || get("last name"),
+        phone: get("phone"),
+        company_domain: get("company_domain") || get("company domain"),
+        source: get("source") || "csv_import",
+        custom_properties: customProperties,
+      };
+    }
+
+    function openImportModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Import contacts from CSV</h2><button class="modal-close" type="button">&times;</button></div>
+        <div class="field"><label>CSV file</label><input type="file" id="csv-file" accept=".csv"></div>
+        <p class="muted" style="font-size:0.85rem">
+          Expected columns: <code>email</code> (required), <code>firstname</code>, <code>lastname</code>,
+          <code>phone</code>, <code>company_domain</code>, <code>source</code>. Any column matching an
+          existing custom property's name is imported too. A row with an email that already exists updates
+          that contact instead of creating a duplicate.
+        </p>
+        <div id="import-preview"></div>
+        <button class="btn" id="import-confirm-btn" type="button" style="width:100%;display:none"></button>
+        <div class="error" id="import-error" style="display:none"></div>
+        <div class="success" id="import-result" style="display:none"></div>`);
+
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      let parsedRows = [];
+
+      backdrop.querySelector("#csv-file").addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        const errorEl = backdrop.querySelector("#import-error");
+        const confirmBtn = backdrop.querySelector("#import-confirm-btn");
+        errorEl.style.display = "none";
+        confirmBtn.style.display = "none";
+        if (!file) return;
+        const text = await file.text();
+        const csvRows = parseCsv(text);
+        if (!csvRows.length) {
+          errorEl.textContent = "Couldn't find any rows in that file.";
+          errorEl.style.display = "block";
+          return;
+        }
+        parsedRows = csvRows.map(rowToImportPayload).filter((r) => r.email);
+        const skippedNoEmail = csvRows.length - parsedRows.length;
+        backdrop.querySelector("#import-preview").innerHTML = `
+          <table style="margin-bottom:1rem">
+            <thead><tr><th>Email</th><th>First name</th><th>Last name</th></tr></thead>
+            <tbody>
+              ${parsedRows.slice(0, 5).map((r) => `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.firstname)}</td><td>${escapeHtml(r.lastname)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+          <p class="muted" style="font-size:0.85rem">${parsedRows.length} row(s) ready to import${skippedNoEmail ? `, ${skippedNoEmail} skipped (no email)` : ""}.</p>`;
+        confirmBtn.textContent = `Import ${parsedRows.length} contacts`;
+        confirmBtn.style.display = parsedRows.length ? "block" : "none";
+      });
+
+      backdrop.querySelector("#import-confirm-btn").addEventListener("click", async () => {
+        const errorEl = backdrop.querySelector("#import-error");
+        const resultEl = backdrop.querySelector("#import-result");
+        const confirmBtn = backdrop.querySelector("#import-confirm-btn");
+        errorEl.style.display = "none";
+        confirmBtn.disabled = true;
+        try {
+          const res = await api("/api/contacts/import", { method: "POST", body: { rows: parsedRows } });
+          resultEl.innerHTML = `Created ${res.created}, updated ${res.updated}, skipped ${res.skipped}.` +
+            (res.errors.length ? `<br>${res.errors.slice(0, 10).map((e) => `Row ${e.row}: ${escapeHtml(e.error)}`).join("<br>")}` : "");
+          resultEl.style.display = "block";
+          confirmBtn.style.display = "none";
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        } finally {
+          confirmBtn.disabled = false;
+        }
+      });
+    }
+
+    async function load() {
+      await renderNav("/contacts.html");
+      const [contactsRes, companiesRes, propsRes] = await Promise.all([
+        api("/api/contacts/list"),
+        api("/api/companies/list"),
+        api("/api/properties/list?object_type=contact"),
+      ]);
+      state.contacts = contactsRes.contacts;
+      state.companies = companiesRes.companies;
+      state.propDefs = propsRes.properties;
+
+      const companyFilter = document.getElementById("company-filter");
+      companyFilter.innerHTML =
+        `<option value="">All companies</option>` +
+        state.companies.map((co) => `<option value="${co.id}">${escapeHtml(co.name)}</option>`).join("");
+
+      render();
+      wireSortHeaders(document.getElementById("contacts-table"), state.sort, render);
+    }
+
+    document.getElementById("search").addEventListener(
+      "input",
+      debounce((e) => {
+        state.search = e.target.value;
+        render();
+      }, 150)
+    );
+    document.getElementById("company-filter").addEventListener("change", (e) => {
+      state.companyId = e.target.value;
+      render();
+    });
+    document.getElementById("add-btn").addEventListener("click", openAddModal);
+    document.getElementById("import-btn").addEventListener("click", openImportModal);
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Companies — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Companies</h1><div class="orange-bar"></div></div>
+          <button class="btn" id="add-btn">+ Add company</button>
+        </div>
+
+        <div class="filter-bar">
+          <input type="text" class="search" id="search" placeholder="Search name or domain...">
+        </div>
+
+        <div class="card">
+          <table id="companies-table">
+            <thead>
+              <tr>
+                <th data-sort="record_id">ID</th>
+                <th data-sort="name">Name</th>
+                <th data-sort="domain">Domain</th>
+                <th data-sort="created_at">Created</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div class="empty" id="empty" style="display:none">No companies yet.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const state = { companies: [], propDefs: [], sort: makeSortState("created_at", "desc"), search: "" };
+
+    function visibleCompanies() {
+      let rows = state.companies;
+      if (state.search) {
+        const q = state.search.toLowerCase();
+        rows = rows.filter((c) => (c.name || "").toLowerCase().includes(q) || (c.domain || "").toLowerCase().includes(q));
+      }
+      return sortRows(rows, state.sort, (row, key) => row[key]);
+    }
+
+    function render() {
+      const rows = visibleCompanies();
+      const tbody = document.querySelector("#companies-table tbody");
+      tbody.innerHTML = "";
+      document.getElementById("empty").style.display = rows.length ? "none" : "block";
+      rows.forEach((c) => {
+        const tr = document.createElement("tr");
+        tr.setAttribute("data-clickable", "");
+        tr.innerHTML = `
+          <td class="muted">#${c.record_id}</td>
+          <td>${escapeHtml(c.name)}</td>
+          <td>${escapeHtml(c.domain || "")}</td>
+          <td>${fmtDateOnly(c.created_at)}</td>`;
+        tr.addEventListener("click", () => {
+          window.location.href = `/company.html?id=${encodeURIComponent(c.id)}`;
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    function openAddModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add company</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-form">
+          <div class="field"><label>Name *</label><input name="name" required></div>
+          <div class="field"><label>Domain</label><input name="domain" placeholder="e.g. acme.com"></div>
+          ${renderCustomPropsFields(state.propDefs, {})}
+          <button class="btn" type="submit" style="width:100%">Add company</button>
+          <div class="error" id="add-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#add-error");
+        try {
+          await api("/api/companies/create", {
+            method: "POST",
+            body: {
+              name: fd.get("name"),
+              domain: fd.get("domain"),
+              custom_properties: collectCustomPropsFromForm(state.propDefs, form),
+            },
+          });
+          closeModal();
+          await load();
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function load() {
+      await renderNav("/companies.html");
+      const [companiesRes, propsRes] = await Promise.all([
+        api("/api/companies/list"),
+        api("/api/properties/list?object_type=company"),
+      ]);
+      state.companies = companiesRes.companies;
+      state.propDefs = propsRes.properties;
+      render();
+      wireSortHeaders(document.getElementById("companies-table"), state.sort, render);
+    }
+
+    document.getElementById("search").addEventListener(
+      "input",
+      debounce((e) => {
+        state.search = e.target.value;
+        render();
+      }, 150)
+    );
+    document.getElementById("add-btn").addEventListener("click", openAddModal);
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

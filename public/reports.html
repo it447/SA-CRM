@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reports — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+<style>
+  .chart-card canvas { max-height: 320px; }
+  .chart-legend { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 0.75rem; font-size: 0.82rem; color: var(--muted); }
+  .chart-legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 0.4rem; vertical-align: middle; }
+  details.data-table { margin-top: 0.85rem; }
+  details.data-table summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); }
+  details.data-table table { margin-top: 0.6rem; font-size: 0.82rem; }
+</style>
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Reports</h1><div class="orange-bar"></div></div>
+        </div>
+
+        <div class="filter-bar">
+          <select id="pipeline-filter"><option value="">All pipelines</option></select>
+          <label class="muted" style="display:flex;align-items:center;gap:0.4rem">From <input type="date" id="start-date" style="width:auto"></label>
+          <label class="muted" style="display:flex;align-items:center;gap:0.4rem">To <input type="date" id="end-date" style="width:auto"></label>
+        </div>
+
+        <div class="card chart-card" style="margin-bottom:1.5rem">
+          <h2>Pipeline value by stage</h2>
+          <canvas id="stage-chart"></canvas>
+          <div class="chart-legend">
+            <span><span class="swatch" style="background:var(--clr-open)"></span>Open</span>
+            <span><span class="swatch" style="background:var(--clr-won)"></span>Won</span>
+            <span><span class="swatch" style="background:var(--clr-lost)"></span>Lost</span>
+          </div>
+          <details class="data-table"><summary>View as table</summary><table id="stage-table"></table></details>
+        </div>
+
+        <div class="card chart-card" style="margin-bottom:1.5rem">
+          <h2>Deals won vs. lost over time</h2>
+          <canvas id="deals-chart"></canvas>
+          <details class="data-table"><summary>View as table</summary><table id="deals-table"></table></details>
+        </div>
+
+        <div class="card chart-card">
+          <h2>New contacts over time by source</h2>
+          <canvas id="contacts-chart"></canvas>
+          <details class="data-table"><summary>View as table</summary><table id="contacts-table"></table></details>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <!-- Vendored locally (public/js/vendor/chart.umd.js, MIT, from chart.js@4.4.4)
+       rather than a CDN <script> tag - keeps the Reports page working even
+       if a teammate is behind a firewall that blocks third-party CDNs. -->
+  <script src="/js/vendor/chart.umd.js"></script>
+  <script>
+    // Colors follow the dataviz skill's validated default palette, stepped
+    // for this app's actual card surfaces (navy-soft dark / white light) -
+    // see reports.html build notes. Status colors (won/lost) are fixed
+    // across modes per the skill's "status colors are never themed" rule;
+    // categorical colors (lead sources) pick the light or dark step set.
+    const isLight = () => document.body.classList.contains("light-mode");
+    const STATUS = { good: "#0ca30c", critical: "#d03b3b" };
+    const CATEGORICAL = {
+      dark: ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9"],
+      light: ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7"],
+    };
+    const OPEN_COLOR = () => (isLight() ? "#2a78d6" : "#3987e5");
+    const OTHER_COLOR = "#898781";
+    const GRID_COLOR = () => (isLight() ? "#e1e0d9" : "#2c2c2a");
+    const TICK_COLOR = () => (isLight() ? "#52514e" : "#c3c2b7");
+
+    document.documentElement.style.setProperty("--clr-open", "#3987e5");
+    document.documentElement.style.setProperty("--clr-won", STATUS.good);
+    document.documentElement.style.setProperty("--clr-lost", STATUS.critical);
+
+    function commonScaleOpts() {
+      return {
+        x: { grid: { display: false }, ticks: { color: TICK_COLOR() } },
+        y: { beginAtZero: true, grid: { color: GRID_COLOR() }, ticks: { color: TICK_COLOR() } },
+      };
+    }
+
+    function monthKeys(start, end) {
+      const keys = [];
+      let d = new Date(start.slice(0, 7) + "-01T00:00:00Z");
+      const endD = new Date(end.slice(0, 7) + "-01T00:00:00Z");
+      while (d <= endD) {
+        keys.push(d.toISOString().slice(0, 7));
+        d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+      }
+      return keys;
+    }
+
+    function monthLabel(key) {
+      const d = new Date(key + "-01T00:00:00Z");
+      return d.toLocaleDateString(undefined, { month: "short", year: "2-digit", timeZone: "UTC" });
+    }
+
+    let stageChart, dealsChart, contactsChart;
+
+    async function loadStageChart(pipelineId) {
+      const res = await api(`/api/reports/pipeline_by_stage${pipelineId ? "?pipeline_id=" + pipelineId : ""}`);
+      const stages = res.stages;
+      const colors = stages.map((s) => (s.is_won ? STATUS.good : s.is_lost ? STATUS.critical : OPEN_COLOR()));
+      const ctx = document.getElementById("stage-chart").getContext("2d");
+      if (stageChart) stageChart.destroy();
+      stageChart = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels: stages.map((s) => s.stage_name),
+          datasets: [{ label: "Pipeline value", data: stages.map((s) => Number(s.total_value)), backgroundColor: colors, borderRadius: 4 }],
+        },
+        options: {
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (item) => {
+                  const s = stages[item.dataIndex];
+                  return ` ${fmtMoney(s.total_value)} · ${s.deal_count} deal${s.deal_count === 1 ? "" : "s"}`;
+                },
+              },
+            },
+          },
+          scales: commonScaleOpts(),
+        },
+      });
+
+      const table = document.getElementById("stage-table");
+      table.innerHTML =
+        "<thead><tr><th>Stage</th><th>Deals</th><th>Value</th></tr></thead><tbody>" +
+        stages.map((s) => `<tr><td>${escapeHtml(s.stage_name)}</td><td>${s.deal_count}</td><td>${fmtMoney(s.total_value)}</td></tr>`).join("") +
+        "</tbody>";
+    }
+
+    async function loadDealsChart(start, end, pipelineId) {
+      const qs = new URLSearchParams({ start, end });
+      if (pipelineId) qs.set("pipeline_id", pipelineId);
+      const res = await api(`/api/reports/deals_over_time?${qs}`);
+      const keys = monthKeys(start, end);
+      const won = Object.fromEntries(keys.map((k) => [k, 0]));
+      const lost = Object.fromEntries(keys.map((k) => [k, 0]));
+      res.rows.forEach((r) => {
+        const key = String(r.month).slice(0, 7);
+        if (!(key in won)) return;
+        if (r.is_won) won[key] += Number(r.total_value);
+        if (r.is_lost) lost[key] += Number(r.total_value);
+      });
+      const ctx = document.getElementById("deals-chart").getContext("2d");
+      if (dealsChart) dealsChart.destroy();
+      dealsChart = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels: keys.map(monthLabel),
+          datasets: [
+            { label: "Won", data: keys.map((k) => won[k]), backgroundColor: STATUS.good, borderRadius: 4 },
+            { label: "Lost", data: keys.map((k) => lost[k]), backgroundColor: STATUS.critical, borderRadius: 4 },
+          ],
+        },
+        options: {
+          plugins: {
+            legend: { position: "bottom", labels: { color: TICK_COLOR() } },
+            tooltip: { callbacks: { label: (item) => ` ${item.dataset.label}: ${fmtMoney(item.raw)}` } },
+          },
+          scales: commonScaleOpts(),
+        },
+      });
+
+      const table = document.getElementById("deals-table");
+      table.innerHTML =
+        "<thead><tr><th>Month</th><th>Won</th><th>Lost</th></tr></thead><tbody>" +
+        keys.map((k) => `<tr><td>${monthLabel(k)}</td><td>${fmtMoney(won[k])}</td><td>${fmtMoney(lost[k])}</td></tr>`).join("") +
+        "</tbody>";
+    }
+
+    async function loadContactsChart(start, end) {
+      const res = await api(`/api/reports/new_contacts_over_time?start=${start}&end=${end}`);
+      const keys = monthKeys(start, end);
+      const totalsBySource = {};
+      res.rows.forEach((r) => {
+        totalsBySource[r.source] = (totalsBySource[r.source] || 0) + Number(r.contact_count);
+      });
+      const palette = isLight() ? CATEGORICAL.light : CATEGORICAL.dark;
+      const kept = Object.keys(totalsBySource)
+        .sort((a, b) => totalsBySource[b] - totalsBySource[a])
+        .slice(0, palette.length)
+        .sort();
+      const hasOther = Object.keys(totalsBySource).length > kept.length;
+
+      const bySourceByMonth = {};
+      kept.forEach((s) => (bySourceByMonth[s] = Object.fromEntries(keys.map((k) => [k, 0]))));
+      if (hasOther) bySourceByMonth["Other"] = Object.fromEntries(keys.map((k) => [k, 0]));
+      res.rows.forEach((r) => {
+        const key = String(r.month).slice(0, 7);
+        if (!keys.includes(key)) return;
+        const bucket = kept.includes(r.source) ? r.source : "Other";
+        if (bySourceByMonth[bucket]) bySourceByMonth[bucket][key] += Number(r.contact_count);
+      });
+
+      const seriesNames = kept.concat(hasOther ? ["Other"] : []);
+      const datasets = seriesNames.map((name, i) => ({
+        label: name,
+        data: keys.map((k) => bySourceByMonth[name][k]),
+        backgroundColor: name === "Other" ? OTHER_COLOR : palette[kept.indexOf(name)],
+        stack: "contacts",
+        borderRadius: 3,
+      }));
+
+      const ctx = document.getElementById("contacts-chart").getContext("2d");
+      if (contactsChart) contactsChart.destroy();
+      contactsChart = new Chart(ctx, {
+        type: "bar",
+        data: { labels: keys.map(monthLabel), datasets },
+        options: {
+          plugins: { legend: { position: "bottom", labels: { color: TICK_COLOR() } } },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: TICK_COLOR() } },
+            y: { stacked: true, beginAtZero: true, grid: { color: GRID_COLOR() }, ticks: { color: TICK_COLOR() } },
+          },
+        },
+      });
+
+      const table = document.getElementById("contacts-table");
+      table.innerHTML =
+        "<thead><tr><th>Month</th>" + seriesNames.map((n) => `<th>${escapeHtml(n)}</th>`).join("") + "</tr></thead><tbody>" +
+        keys.map((k) => `<tr><td>${monthLabel(k)}</td>${seriesNames.map((n) => `<td>${bySourceByMonth[n][k]}</td>`).join("")}</tr>`).join("") +
+        "</tbody>";
+    }
+
+    async function loadAll() {
+      const pipelineId = document.getElementById("pipeline-filter").value;
+      const start = document.getElementById("start-date").value;
+      const end = document.getElementById("end-date").value;
+      await Promise.all([loadStageChart(pipelineId), loadDealsChart(start, end, pipelineId), loadContactsChart(start, end)]);
+    }
+
+    async function load() {
+      await renderNav("/reports.html");
+      const today = new Date();
+      const start = new Date(today);
+      start.setMonth(start.getMonth() - 5);
+      start.setDate(1);
+      document.getElementById("start-date").value = start.toISOString().slice(0, 10);
+      document.getElementById("end-date").value = today.toISOString().slice(0, 10);
+
+      const pipelinesRes = await api("/api/pipelines/list");
+      const sel = document.getElementById("pipeline-filter");
+      pipelinesRes.pipelines.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        sel.appendChild(opt);
+      });
+
+      ["pipeline-filter", "start-date", "end-date"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", () => loadAll().catch((err) => showPageError(err)));
+      });
+
+      await loadAll();
+    }
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

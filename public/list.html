@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>List — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading">
+            <h1 id="list-name">List</h1>
+            <div class="orange-bar"></div>
+          </div>
+          <div class="btn-group">
+            <button class="btn secondary" id="rename-btn">Rename</button>
+            <button class="btn secondary" id="edit-filters-btn" style="display:none">Edit filters</button>
+            <button class="btn secondary" id="add-members-btn" style="display:none">Add members</button>
+            <button class="btn danger" id="archive-btn">Archive</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:1.5rem" id="list-meta"></div>
+
+        <div class="card">
+          <table id="members-table">
+            <thead><tr id="members-head"></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="empty" id="empty" style="display:none">No members yet.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/lists.js"></script>
+  <script>
+    const listId = new URLSearchParams(window.location.search).get("id");
+    let list = null;
+    let propDefs = [];
+    let members = [];
+
+    function renderMeta() {
+      const kind = (list.definition || {}).kind || "static";
+      document.getElementById("list-name").textContent = list.name;
+      document.getElementById("list-meta").innerHTML = `
+        <div class="detail-field"><div class="k">Type</div><div class="v">${list.object_type === "contact" ? "Contacts" : "Companies"}</div></div>
+        <div class="detail-field"><div class="k">Kind</div><div class="v"><span class="badge ${kind === "dynamic" ? "active" : "pending"}">${kind === "dynamic" ? "Dynamic - auto-updates from filters" : "Static - members added by hand"}</span></div></div>
+        <div class="detail-field"><div class="k">Created</div><div class="v">${fmtDate(list.created_at)}</div></div>`;
+      document.getElementById("edit-filters-btn").style.display = kind === "dynamic" ? "inline-flex" : "none";
+      document.getElementById("add-members-btn").style.display = kind === "static" ? "inline-flex" : "none";
+    }
+
+    function renderMembers() {
+      const isContact = list.object_type === "contact";
+      const kind = (list.definition || {}).kind || "static";
+      document.getElementById("members-head").innerHTML = isContact
+        ? `<th>Name</th><th>Email</th><th>Company</th>${kind === "static" ? "<th></th>" : ""}`
+        : `<th>Name</th><th>Domain</th>${kind === "static" ? "<th></th>" : ""}`;
+      const tbody = document.querySelector("#members-table tbody");
+      tbody.innerHTML = "";
+      document.getElementById("empty").style.display = members.length ? "none" : "block";
+      members.forEach((m) => {
+        const tr = document.createElement("tr");
+        const href = isContact ? `/contact.html?id=${m.id}` : `/company.html?id=${m.id}`;
+        const nameCell = isContact
+          ? `<a href="${href}">${escapeHtml(fullName(m, "firstname", "lastname"))}</a>`
+          : `<a href="${href}">${escapeHtml(m.name)}</a>`;
+        tr.innerHTML = isContact
+          ? `<td>${nameCell}</td><td class="muted">${escapeHtml(m.email)}</td><td class="muted">${escapeHtml(m.company_name || "")}</td>`
+          : `<td>${nameCell}</td><td class="muted">${escapeHtml(m.domain || "")}</td>`;
+        if (kind === "static") {
+          const td = document.createElement("td");
+          td.innerHTML = `<button class="btn small danger" data-remove="${m.id}">Remove</button>`;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      });
+      tbody.querySelectorAll("[data-remove]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api("/api/lists/remove_member", { method: "POST", body: { id: listId, object_id: btn.getAttribute("data-remove") } });
+          await loadMembers();
+        });
+      });
+    }
+
+    async function loadMembers() {
+      const res = await api(`/api/lists/members?id=${listId}`);
+      members = res.members;
+      renderMembers();
+    }
+
+    function openRenameModal() {
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Rename list</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="rename-form">
+          <div class="field"><label>Name *</label><input name="name" value="${escapeHtml(list.name)}" required></div>
+          <button class="btn" type="submit" style="width:100%">Save</button>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      backdrop.querySelector("#rename-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await api("/api/lists/update", { method: "POST", body: { id: listId, name: fd.get("name") } });
+        closeModal();
+        await load();
+      });
+    }
+
+    function openEditFiltersModal() {
+      const rules = JSON.parse(JSON.stringify((list.definition || {}).filters || []));
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Edit filters</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="filters-form">
+          <div class="field">
+            <label>Matches ${list.object_type === "contact" ? "contacts" : "companies"} where...</label>
+            <div id="filter-builder"></div>
+          </div>
+          <button class="btn" type="submit" style="width:100%">Save filters</button>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      renderFilterBuilder(backdrop.querySelector("#filter-builder"), filterFieldOptions(list.object_type, propDefs), rules);
+      backdrop.querySelector("#filters-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await api("/api/lists/update", {
+          method: "POST",
+          body: { id: listId, definition: { kind: "dynamic", filters: rules } },
+        });
+        closeModal();
+        await load();
+      });
+    }
+
+    async function openAddMembersModal() {
+      const isContact = list.object_type === "contact";
+      const res = await api(isContact ? "/api/contacts/list" : "/api/companies/list");
+      const allRecords = isContact ? res.contacts : res.companies;
+      const existingIds = new Set(members.map((m) => m.id));
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Add members</h2><button class="modal-close" type="button">&times;</button></div>
+        <div class="field"><input type="text" id="member-search" placeholder="Search..."></div>
+        <div id="member-picker" style="max-height:320px;overflow-y:auto;margin-bottom:1rem"></div>
+        <button class="btn" id="add-selected-btn" style="width:100%">Add selected</button>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const pickerEl = backdrop.querySelector("#member-picker");
+
+      function renderPicker(filterText) {
+        const q = (filterText || "").toLowerCase();
+        const candidates = allRecords.filter((r) => !existingIds.has(r.id));
+        const rows = candidates.filter((r) => {
+          const label = isContact ? `${fullName(r, "firstname", "lastname")} ${r.email}` : `${r.name} ${r.domain || ""}`;
+          return label.toLowerCase().includes(q);
+        });
+        pickerEl.innerHTML = rows
+          .map(
+            (r) => `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.35rem 0">
+              <input type="checkbox" value="${r.id}" style="width:auto">
+              ${isContact ? escapeHtml(`${fullName(r, "firstname", "lastname")} - ${r.email}`) : escapeHtml(`${r.name}${r.domain ? " - " + r.domain : ""}`)}
+            </label>`
+          )
+          .join("") || `<div class="empty">No matching records.</div>`;
+      }
+      renderPicker("");
+      backdrop.querySelector("#member-search").addEventListener("input", (e) => renderPicker(e.target.value));
+      backdrop.querySelector("#add-selected-btn").addEventListener("click", async () => {
+        const ids = Array.from(pickerEl.querySelectorAll("input[type=checkbox]:checked")).map((el) => el.value);
+        if (ids.length) {
+          await api("/api/lists/add_members", { method: "POST", body: { id: listId, object_ids: ids } });
+        }
+        closeModal();
+        await loadMembers();
+      });
+    }
+
+    async function load() {
+      await renderNav("/lists.html");
+      const [listRes, propsRes] = await Promise.all([api(`/api/lists/get?id=${listId}`), api("/api/properties/list")]);
+      list = listRes.list;
+      propDefs = propsRes.properties;
+      renderMeta();
+      await loadMembers();
+    }
+
+    document.getElementById("rename-btn").addEventListener("click", openRenameModal);
+    document.getElementById("edit-filters-btn").addEventListener("click", openEditFiltersModal);
+    document.getElementById("add-members-btn").addEventListener("click", openAddMembersModal);
+    document.getElementById("archive-btn").addEventListener("click", async () => {
+      if (!confirm("Archive this list?")) return;
+      await api("/api/lists/archive", { method: "POST", body: { id: listId } });
+      window.location.href = "/lists.html";
+    });
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>
