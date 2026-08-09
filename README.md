@@ -6,11 +6,12 @@ Redis + vanilla JS frontend.
 
 This is a bigger, longer-lived system than the other two internal tools (Automation
 Hub, Cold Email Sequencer) — it's built in phases, and each phase is meant to be run
-and confirmed working before the next one starts. This README describes **Phase 1**:
-core records (contacts/companies/deals/pipelines), custom properties, activity
-timelines, the deal kanban board, and real multi-user auth. Phases 2-6 (ingestion,
-email sequencing, lists, automation, reporting) are designed for in the data model
-(the tables already exist - see below) but not yet built.
+and confirmed working before the next one starts. This README describes **Phase 1**
+(core records, custom properties, activity timelines, the deal kanban board, real
+multi-user auth), plus **Phase 4** (lists/segments) and **Phase 6** (reporting),
+built next out of order at product request. Phase 2 (ingestion) and Phase 3/5
+(email sequencing, automation) are designed for in the data model (the tables
+already exist - see below) but not yet built.
 
 ## Why Postgres, not Redis
 
@@ -48,7 +49,10 @@ api/
     properties.py    property_definitions CRUD (custom fields)
     activities.py    notes / tasks / calls timeline, linked to any object
     dashboard.py     summary stats for the dashboard page
+    lists.py         static + dynamic lists: CRUD, members, add/remove
+    reports.py       pipeline/deals/contacts aggregate queries for Reports
 public/              static vanilla JS/HTML/CSS frontend, same shell as the Sequencer
+  js/vendor/chart.umd.js  Chart.js, vendored (not CDN) for the Reports page
 migrations/
   001_init.sql       full schema (Phase 1 tables + Phase 2-6 tables, empty/unused)
   002_seed.sql       default pipeline + stages
@@ -120,7 +124,7 @@ Phase 2+ tables don't require reshaping the Phase 1 tables later:
 | `activities` | 1 | notes/tasks/calls now; `email` type reserved for Phase 3 |
 | `form_submissions` | 2 | table only, no API/UI yet |
 | `sequences`, `sequence_steps`, `enrollments`, `email_log` | 3 | table only; ported from the Sequencer's Redis model once this phase starts |
-| `lists`, `list_members` | 4 | table only |
+| `lists`, `list_members` | 4 | built - see "Lists" below |
 | `automations` | 5 | table only |
 
 Contact/company/deal field names follow HubSpot's own naming where there's an obvious
@@ -184,6 +188,42 @@ RFC4180-ish parser - no library, consistent with the no-build-step frontend) so 
 backend only ever sees already-parsed JSON rows. Capped at 1000 rows per call
 (`MAX_IMPORT_ROWS` in `_views/contacts.py`) to stay well inside Vercel's serverless
 function duration limit.
+
+### Lists (Phase 4)
+
+Two kinds, both stored in the Phase 1-created `lists`/`list_members` tables (no new
+migration needed):
+
+- **Static** - a plain set of contacts or companies, added/removed by hand from
+  `/list.html` (a search-and-checkbox picker). Membership is just rows in
+  `list_members`.
+- **Dynamic** - a saved filter (`lists.definition = {"kind": "dynamic", "filters":
+  [...]}`) evaluated live against `contacts`/`companies` on every read - there's no
+  cron job or materialized snapshot, so a dynamic list is always current and can never
+  go stale. `build_filter_where()` in `_lib/models.py` turns the stored filter rules
+  into a parameterized SQL `WHERE` clause; filter fields are restricted to a hardcoded
+  allow-list of standard columns plus whatever custom properties already exist for
+  that object type (looked up via `property_definitions`, never taken as a raw column
+  name), so a filter can't be used to inject arbitrary SQL. Supported operators depend
+  on the field's type (text/number/date/boolean/dropdown): is/is not, contains,
+  greater/less than, and is known/is unknown.
+- The filter-builder UI (`public/js/lists.js`) is shared between the create-list modal
+  and the "Edit filters" action on a dynamic list's detail page.
+
+### Reports (Phase 6)
+
+`/reports.html`, three charts built from data that already exists (no new tables):
+pipeline value by stage (funnel-style bar chart, colored by stage status), deals
+won/lost by month (bucketed on `close_date`, falling back to `updated_at`), and new
+contacts by month broken out by `source`. All three take an optional pipeline filter
+and a date range (defaulting to the last 6 months). Charts render with
+[Chart.js](https://www.chartjs.org/), vendored at `public/js/vendor/chart.umd.js`
+rather than loaded from a CDN `<script>` tag, so the page still works for a teammate
+behind a corporate firewall that blocks third-party CDNs. Every chart has an
+always-visible legend, a color scheme chosen to stay colorblind-safe (validated
+against this app's actual dark/light card backgrounds, not just eyeballed), and a
+collapsible "View as table" fallback with the same numbers, since color should never
+be the only way to read a chart.
 
 ## Phase 1 feature list
 

@@ -466,3 +466,230 @@ def complete_task(activity_id, user_id):
         "update activities set completed_at = %s where id = %s and activity_type = 'task' returning *",
         (now_utc(), activity_id), fetch="one",
     )
+
+
+# ------------------------------------------------------------------ lists
+
+# Standard (non-custom-property) fields a dynamic list can filter on, per
+# object_type. Values are hardcoded column expressions (never user input),
+# so it's safe to interpolate them straight into SQL - only the dict *keys*
+# are matched against user-submitted field names.
+CONTACT_FILTER_FIELDS = {
+    "email": ("c.email", "text"),
+    "firstname": ("c.firstname", "text"),
+    "lastname": ("c.lastname", "text"),
+    "phone": ("c.phone", "text"),
+    "source": ("c.source", "text"),
+    "created_at": ("c.created_at", "date"),
+}
+COMPANY_FILTER_FIELDS = {
+    "name": ("co.name", "text"),
+    "domain": ("co.domain", "text"),
+    "created_at": ("co.created_at", "date"),
+}
+
+
+def _filter_field_expr(object_type, table_alias, field_key):
+    """Resolves a filter rule's field name to a (expr_sql, expr_params,
+    field_type) triple, or None if the field name isn't recognized.
+    expr_sql may itself contain a %s placeholder (for a custom property's
+    jsonb key) - expr_params holds the param for that placeholder so the
+    caller can splice it in before its own value param(s)."""
+    standard = CONTACT_FILTER_FIELDS if object_type == "contact" else COMPANY_FILTER_FIELDS
+    if field_key in standard:
+        expr, field_type = standard[field_key]
+        return expr, [], field_type
+    prop_def = get_property_definition(object_type, field_key)
+    if not prop_def:
+        return None
+    return f"{table_alias}.custom_properties ->> %s", [field_key], prop_def["field_type"]
+
+
+def _filter_operator_sql(expr, field_type, operator, value):
+    """Returns (sql, params) for one resolved filter rule, or raises
+    ValueError for an operator/field_type combination that doesn't make
+    sense (the caller skips those rather than erroring the whole list)."""
+    cast = {"number": "::numeric", "date": "::date", "boolean": "::boolean"}.get(field_type, "")
+    casted = f"({expr}){cast}"
+    if operator == "is_set":
+        return f"({expr} is not null and {expr} != '')", []
+    if operator == "is_not_set":
+        return f"({expr} is null or {expr} = '')", []
+    if operator == "equals":
+        return f"{casted} = %s{cast}", [value]
+    if operator == "not_equals":
+        return f"({casted} is distinct from %s{cast})", [value]
+    if operator == "contains" and field_type == "text":
+        return f"{expr} ilike %s", [f"%{value}%"]
+    if operator in ("gt", "gte", "lt", "lte") and field_type in ("number", "date"):
+        op_sql = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[operator]
+        return f"{casted} {op_sql} %s{cast}", [value]
+    raise ValueError(f"unsupported operator '{operator}' for field type '{field_type}'")
+
+
+def build_filter_where(object_type, table_alias, rules):
+    """Translates a dynamic list's stored filter rules into a parameterized
+    SQL WHERE fragment. Unrecognized fields/operators are silently dropped
+    (rather than erroring) so a property deleted out from under a saved list
+    doesn't break it - it just stops filtering on that rule."""
+    clauses, params = [], []
+    for rule in rules or []:
+        resolved = _filter_field_expr(object_type, table_alias, (rule.get("field") or "").strip())
+        if not resolved:
+            continue
+        expr, expr_params, field_type = resolved
+        try:
+            clause_sql, clause_params = _filter_operator_sql(expr, field_type, rule.get("operator"), rule.get("value"))
+        except ValueError:
+            continue
+        clauses.append(clause_sql)
+        params.extend(expr_params)
+        params.extend(clause_params)
+    if not clauses:
+        return "true", []
+    return " and ".join(clauses), params
+
+
+def list_lists(include_archived=False):
+    where = "" if include_archived else "where l.archived = false"
+    return query(
+        f"""select l.*, u.name as created_by_name,
+                   (select count(*) from list_members lm where lm.list_id = l.id) as static_member_count
+            from lists l left join users u on u.id = l.created_by
+            {where} order by l.created_at desc"""
+    )
+
+
+def get_list(list_id):
+    return query("select * from lists where id = %s", (list_id,), fetch="one")
+
+
+def create_list(name, object_type, definition, user_id):
+    return query(
+        """insert into lists (name, object_type, definition, created_by)
+           values (%s, %s, %s, %s) returning *""",
+        (name, object_type, json.dumps(definition), user_id), fetch="one",
+    )
+
+
+def update_list(list_id, name=None, definition=None):
+    fields = {}
+    if name is not None:
+        fields["name"] = name
+    if definition is not None:
+        fields["definition"] = json.dumps(definition)
+    if not fields:
+        return get_list(list_id)
+    set_clauses = ", ".join(f"{k} = %s" for k in fields)
+    values = list(fields.values()) + [list_id]
+    return query(f"update lists set {set_clauses} where id = %s returning *", values, fetch="one")
+
+
+def archive_list(list_id):
+    return query("update lists set archived = true where id = %s returning *", (list_id,), fetch="one")
+
+
+def list_static_members(list_id, object_type):
+    if object_type == "contact":
+        return query(
+            """select c.*, co.name as company_name
+               from list_members lm
+               join contacts c on c.id = lm.object_id
+               left join companies co on co.id = c.company_id
+               where lm.list_id = %s and c.archived = false
+               order by lm.added_at desc""",
+            (list_id,),
+        )
+    return query(
+        """select co.* from list_members lm
+           join companies co on co.id = lm.object_id
+           where lm.list_id = %s and co.archived = false
+           order by lm.added_at desc""",
+        (list_id,),
+    )
+
+
+def compute_dynamic_list_members(list_row):
+    rules = (list_row["definition"] or {}).get("filters") or []
+    if list_row["object_type"] == "contact":
+        where_sql, params = build_filter_where("contact", "c", rules)
+        sql = f"""select c.*, co.name as company_name
+                  from contacts c left join companies co on co.id = c.company_id
+                  where c.archived = false and {where_sql}
+                  order by c.created_at desc"""
+    else:
+        where_sql, params = build_filter_where("company", "co", rules)
+        sql = f"select co.* from companies co where co.archived = false and {where_sql} order by co.name"
+    return query(sql, params)
+
+
+def add_list_members(list_id, object_ids):
+    for object_id in object_ids:
+        query(
+            "insert into list_members (list_id, object_id) values (%s, %s) on conflict do nothing",
+            (list_id, object_id), fetch="none",
+        )
+
+
+def remove_list_member(list_id, object_id):
+    query("delete from list_members where list_id = %s and object_id = %s", (list_id, object_id), fetch="none")
+
+
+# ----------------------------------------------------------------- reports
+
+def report_pipeline_by_stage(pipeline_id=None):
+    """Deal count + value per stage (across won/lost/open) for the funnel
+    chart on the Reports page. Left-joined from stages so an empty stage
+    still shows up as a zero-value column instead of disappearing."""
+    params = []
+    stage_filter = ""
+    if pipeline_id:
+        stage_filter = "and ps.pipeline_id = %s"
+        params.append(pipeline_id)
+    return query(
+        f"""select ps.id as stage_id, ps.name as stage_name, ps.display_order, ps.is_won, ps.is_lost,
+                   count(d.id) as deal_count, coalesce(sum(d.amount), 0) as total_value
+            from pipeline_stages ps
+            left join deals d on d.stage_id = ps.id and d.archived = false
+            where ps.archived = false {stage_filter}
+            group by ps.id, ps.name, ps.display_order, ps.is_won, ps.is_lost
+            order by ps.display_order""",
+        params,
+    )
+
+
+def report_deals_over_time(start_date, end_date, pipeline_id=None):
+    """Won/lost deal count + value per month, for the closed-deals trend
+    chart. Buckets by close_date, falling back to updated_at for deals
+    closed without one set."""
+    params = [start_date, end_date]
+    pipeline_filter = ""
+    if pipeline_id:
+        pipeline_filter = "and d.pipeline_id = %s"
+        params.append(pipeline_id)
+    return query(
+        f"""select date_trunc('month', coalesce(d.close_date, d.updated_at::date))::date as month,
+                   ps.is_won, ps.is_lost,
+                   count(*) as deal_count, coalesce(sum(d.amount), 0) as total_value
+            from deals d join pipeline_stages ps on ps.id = d.stage_id
+            where d.archived = false and (ps.is_won = true or ps.is_lost = true)
+              and coalesce(d.close_date, d.updated_at::date) between %s and %s
+              {pipeline_filter}
+            group by month, ps.is_won, ps.is_lost
+            order by month""",
+        params,
+    )
+
+
+def report_new_contacts_over_time(start_date, end_date):
+    """New contacts per month, broken out by source, for the lead-volume
+    trend chart."""
+    return query(
+        """select date_trunc('month', created_at)::date as month,
+                  coalesce(source, 'unknown') as source, count(*) as contact_count
+           from contacts
+           where archived = false and created_at::date between %s and %s
+           group by month, source
+           order by month""",
+        (start_date, end_date),
+    )

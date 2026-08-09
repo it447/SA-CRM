@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lists — Scale Army CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<script>document.body.classList.toggle('light-mode', localStorage.getItem('theme') === 'light');</script>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <div class="container">
+        <div class="page-header">
+          <div class="heading"><h1>Lists</h1><div class="orange-bar"></div></div>
+          <button class="btn" id="add-btn">+ Create list</button>
+        </div>
+
+        <div class="card">
+          <table id="lists-table">
+            <thead>
+              <tr>
+                <th data-sort="name">Name</th>
+                <th data-sort="object_type">Type</th>
+                <th>Kind</th>
+                <th>Members</th>
+                <th data-sort="created_by_name">Created by</th>
+                <th data-sort="created_at">Created</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div class="empty" id="empty" style="display:none">No lists yet - create one to start segmenting contacts or companies.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/lists.js"></script>
+  <script>
+    const state = { lists: [], propDefs: [], sort: makeSortState("created_at", "desc") };
+
+    function render() {
+      const rows = sortRows(state.lists, state.sort, (row, key) => row[key]);
+      const tbody = document.querySelector("#lists-table tbody");
+      tbody.innerHTML = "";
+      document.getElementById("empty").style.display = rows.length ? "none" : "block";
+      rows.forEach((l) => {
+        const kind = (l.definition || {}).kind || "static";
+        const tr = document.createElement("tr");
+        tr.setAttribute("data-clickable", "");
+        tr.innerHTML = `
+          <td>${escapeHtml(l.name)}</td>
+          <td><span class="badge member">${l.object_type === "contact" ? "Contacts" : "Companies"}</span></td>
+          <td><span class="badge ${kind === "dynamic" ? "active" : "pending"}">${kind === "dynamic" ? "Dynamic" : "Static"}</span></td>
+          <td class="muted">${kind === "dynamic" ? "Live" : l.static_member_count}</td>
+          <td class="muted">${escapeHtml(l.created_by_name || "")}</td>
+          <td class="muted">${fmtDateOnly(l.created_at)}</td>`;
+        tr.addEventListener("click", () => {
+          window.location.href = `/list.html?id=${encodeURIComponent(l.id)}`;
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    function openAddModal() {
+      const rules = [];
+      const backdrop = openModal(`
+        <div class="modal-header"><h2>Create list</h2><button class="modal-close" type="button">&times;</button></div>
+        <form id="add-form">
+          <div class="field"><label>Name *</label><input name="name" required></div>
+          <div class="row">
+            <div class="field">
+              <label>Object type *</label>
+              <select name="object_type" id="add-object-type">
+                <option value="contact">Contacts</option>
+                <option value="company">Companies</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Kind *</label>
+              <select name="kind" id="add-kind">
+                <option value="static">Static (add/remove members by hand)</option>
+                <option value="dynamic">Dynamic (auto-updates from filters)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" id="filters-field" style="display:none">
+            <label>Matches records where...</label>
+            <div id="filter-builder"></div>
+          </div>
+          <button class="btn" type="submit" style="width:100%">Create list</button>
+          <div class="error" id="add-error" style="display:none"></div>
+        </form>`);
+      backdrop.querySelector(".modal-close").addEventListener("click", closeModal);
+      const form = backdrop.querySelector("#add-form");
+      const filtersField = backdrop.querySelector("#filters-field");
+      const builderEl = backdrop.querySelector("#filter-builder");
+      const objectTypeSel = backdrop.querySelector("#add-object-type");
+      const kindSel = backdrop.querySelector("#add-kind");
+
+      function refreshBuilder() {
+        const isDynamic = kindSel.value === "dynamic";
+        filtersField.style.display = isDynamic ? "block" : "none";
+        if (isDynamic) {
+          rules.length = 0;
+          renderFilterBuilder(builderEl, filterFieldOptions(objectTypeSel.value, state.propDefs), rules);
+        }
+      }
+      objectTypeSel.addEventListener("change", refreshBuilder);
+      kindSel.addEventListener("change", refreshBuilder);
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const errorEl = backdrop.querySelector("#add-error");
+        const kind = fd.get("kind");
+        const definition = kind === "dynamic" ? { kind: "dynamic", filters: rules } : { kind: "static" };
+        try {
+          const res = await api("/api/lists/create", {
+            method: "POST",
+            body: { name: fd.get("name"), object_type: fd.get("object_type"), definition },
+          });
+          closeModal();
+          window.location.href = `/list.html?id=${res.list.id}`;
+        } catch (err) {
+          errorEl.textContent = err.data?.error || err.message;
+          errorEl.style.display = "block";
+        }
+      });
+    }
+
+    async function load() {
+      await renderNav("/lists.html");
+      const [listsRes, propsRes] = await Promise.all([api("/api/lists/list"), api("/api/properties/list")]);
+      state.lists = listsRes.lists;
+      state.propDefs = propsRes.properties;
+      render();
+      wireSortHeaders(document.getElementById("lists-table"), state.sort, render);
+    }
+
+    document.getElementById("add-btn").addEventListener("click", openAddModal);
+
+    load().catch((err) => {
+      if (err.message !== "unauthorized") { console.error(err); showPageError(err); }
+    });
+  </script>
+</body>
+</html>

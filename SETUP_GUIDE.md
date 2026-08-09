@@ -141,6 +141,17 @@ name matches a custom property you've already added. If a row's email matches an
 existing contact, that contact is updated instead of a duplicate being created, so
 it's safe to re-import the same export more than once.
 
+## Lists and Reports
+
+**Lists** (left sidebar) let you segment contacts or companies two ways: a **static**
+list you build by hand (search, check the ones you want, add them), or a **dynamic**
+list that's really a saved filter - e.g. "source is website" - and always shows
+whoever currently matches, with nothing to re-run or refresh.
+
+**Reports** (left sidebar) shows pipeline value by stage, deals won vs. lost over
+time, and new contacts over time by source, with a date range and pipeline filter at
+the top. Click "View as table" under any chart for the raw numbers.
+
 ## Applying new database updates
 
 Every so often a change needs a database update (a new field, a new table). You'll

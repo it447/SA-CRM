@@ -34,6 +34,8 @@ async function renderNav(active) {
     ["/contacts.html", "Contacts"],
     ["/companies.html", "Companies"],
     ["/deals.html", "Deals"],
+    ["/lists.html", "Lists"],
+    ["/reports.html", "Reports"],
   ];
   if (CURRENT_USER.role === "admin") {
     links.push(["/settings.html", "Settings"]);

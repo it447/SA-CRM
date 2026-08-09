@@ -12,7 +12,20 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _lib.http import BaseHandler
-from _views import activities, admin, auth, companies, contacts, dashboard, deals, pipelines, properties, users
+from _views import (
+    activities,
+    admin,
+    auth,
+    companies,
+    contacts,
+    dashboard,
+    deals,
+    lists,
+    pipelines,
+    properties,
+    reports,
+    users,
+)
 
 ROUTES = {
     ("GET", "/api/admin/migrations"): admin.status,
@@ -63,6 +76,19 @@ ROUTES = {
     ("POST", "/api/activities/complete"): activities.complete,
 
     ("GET", "/api/dashboard/stats"): dashboard.stats,
+
+    ("GET", "/api/lists/list"): lists.list_lists,
+    ("GET", "/api/lists/get"): lists.get,
+    ("GET", "/api/lists/members"): lists.members,
+    ("POST", "/api/lists/create"): lists.create,
+    ("POST", "/api/lists/update"): lists.update,
+    ("POST", "/api/lists/archive"): lists.archive,
+    ("POST", "/api/lists/add_members"): lists.add_members,
+    ("POST", "/api/lists/remove_member"): lists.remove_member,
+
+    ("GET", "/api/reports/pipeline_by_stage"): reports.pipeline_by_stage,
+    ("GET", "/api/reports/deals_over_time"): reports.deals_over_time,
+    ("GET", "/api/reports/new_contacts_over_time"): reports.new_contacts_over_time,
 }
 
 
